@@ -22,6 +22,7 @@
 #include <sys/mount.h>
 #include <sys/sysctl.h>
 #include <mach/mach.h>
+#include <mach-o/dyld.h>
 #include <dispatch/dispatch.h>
 #include <sys/utsname.h>
 // getentropy, behind klb_getrandom. <sys/random.h> is a macOS-SDK header: XROS
@@ -2220,6 +2221,25 @@ int klb_lchown(const char *p, uid_t u, gid_t g) { KL_GUEST_PATH(p); int r = lcho
 int klb_truncate(const char *p, off_t n) { KL_GUEST_PATH(p); int r = truncate(_p, n); kl_fs_trace("truncate", p, NULL, r != 0); return r; }
 int klb_mkfifo(const char *p, mode_t m) { KL_GUEST_PATH(p); int r = mkfifo(_p, m); kl_fs_trace("mkfifo", p, NULL, r != 0); return r; }
 ssize_t klb_readlink(const char *p, char *buf, size_t n) {
+    // Darwin has no /proc. DXVK's env::getExePath() does
+    //   len = readlink("/proc/self/exe", buf, sizeof(buf));
+    //   return std::string(buf, len);
+    // With -1 that is a huge length and libc++ throws std::length_error, which
+    // terminates HL2Quest during D3D9 init. The answer only names a log file,
+    // so any real path will do; the executable's own is the honest one.
+    if (p && strcmp(p, "/proc/self/exe") == 0) {
+        char exe[4096];
+        uint32_t sz = sizeof exe;
+        if (_NSGetExecutablePath(exe, &sz) == 0) {
+            size_t l = strlen(exe);
+            if (l > n) l = n;                 // readlink truncates, no NUL
+            memcpy(buf, exe, l);
+            kl_fs_trace("readlink", p, exe, 0);
+            return (ssize_t)l;
+        }
+        errno = ENOENT;
+        return -1;
+    }
     KL_GUEST_PATH(p); ssize_t r = readlink(_p, buf, n); kl_fs_trace("readlink", p, NULL, r < 0); return r;
 }
 int klb_symlink(const char *target, const char *linkp) {

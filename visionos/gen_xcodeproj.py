@@ -225,6 +225,9 @@ if _os.path.exists(_src_contents):
 else:
     open(_os.path.join(_cat_abs, "Contents.json"), "w").write(
         '{\n  "info" : { "author" : "xcode", "version" : 1 }\n}\n')
+if KLT["name"] == "hl2":
+    _art = "HL2Artwork.imageset"
+    _shutil.copytree(_os.path.join(_assets_dir, _art), _os.path.join(_cat_abs, _art))
 for _stack in (_icon_base, f"{_icon_base}-launcher"):
     _s = _os.path.join(_assets_dir, _stack + ".solidimagestack")
     if _os.path.isdir(_s):

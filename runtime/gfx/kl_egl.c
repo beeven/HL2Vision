@@ -516,6 +516,14 @@ static const char *klgl_GetStringi(uint32_t name, uint32_t index) {
 
 static uint32_t klgl_GetError(void) { return GL_NO_ERROR; }
 
+// The framebuffer the guest binds is its own business: this driver keeps no
+// attachments, so every complete-looking target answers COMPLETE. Returning 0
+// (GL_FRAMEBUFFER_INCOMPLETE) here makes the engine skip its main pass.
+static uint32_t klgl_CheckFramebufferStatus(uint32_t target) {
+    (void)target;
+    return 0x8CD5;   // GL_FRAMEBUFFER_COMPLETE
+}
+
 // The limits Unity sizes its renderer from.
 //
 // **Every number here must be one ANGLE will actually honour.** These began as
@@ -813,6 +821,110 @@ static void klgl_GetTexParameteriv(uint32_t target, uint32_t pname, int32_t *par
     params[0] = 0;
 }
 
+
+// What a bound framebuffer's attachment looks like. The driver keeps no
+// attachments, so this describes the shape the guest expects to see after
+// binding one of its own targets: colour attachments are textures, depth and
+// stencil are renderbuffers, and the component sizes are the usual 8/24/8.
+static void klgl_GetFramebufferAttachmentParameteriv(uint32_t target, uint32_t attachment,
+                                                     uint32_t pname, int32_t *params) {
+    (void)target;
+    if (!params) return;
+    int depth_attachment = attachment == 0x8D00 /* GL_DEPTH_ATTACHMENT */ ||
+                           attachment == 0x8D20 /* GL_STENCIL_ATTACHMENT */ ||
+                           attachment == 0x821A /* GL_DEPTH_STENCIL_ATTACHMENT */;
+    switch (pname) {
+    case 0x8CD0 /* GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE */:
+        params[0] = depth_attachment ? 0x8D41 /* GL_RENDERBUFFER */ : 0x1702 /* GL_TEXTURE */;
+        return;
+    case 0x8CD1 /* GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME */:
+        params[0] = 0;
+        return;
+    case 0x8CD2 /* GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LEVEL */:
+    case 0x8CD3 /* GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_CUBE_MAP_FACE */:
+    case 0x8CD4 /* GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER */:
+        params[0] = 0;
+        return;
+    case 0x8210 /* GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING */:
+        params[0] = 0x1903 /* GL_LINEAR */;
+        return;
+    case 0x8211 /* GL_FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE */:
+        params[0] = 0x1401 /* GL_UNSIGNED_BYTE */;
+        return;
+    case 0x8212 /* GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE */:
+    case 0x8213 /* GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE */:
+    case 0x8214 /* GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE */:
+    case 0x8215 /* GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE */:
+        params[0] = depth_attachment ? 0 : 8;
+        return;
+    case 0x8216 /* GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE */:
+        params[0] = depth_attachment ? 24 : 0;
+        return;
+    case 0x8217 /* GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE */:
+        params[0] = depth_attachment ? 8 : 0;
+        return;
+    }
+    fprintf(stderr, "  [gl] glGetFramebufferAttachmentParameteriv: unhandled pname 0x%x\n", pname);
+    params[0] = 0;
+}
+
+// glReadPixels: the engine reads its own targets back (screenshots and
+// frame-grab paths). Nothing was ever rendered into them, so the honest
+// answer is zeroes — of exactly the size the caller asked for, computed from
+// format/type with the guest's GL_PACK_ALIGNMENT (glPixelStorei, default 4).
+static int g_pack_align = 4;
+
+static void klgl_PixelStorei(uint32_t pname, int32_t param) {
+    if (pname == 0x0D05 /* GL_PACK_ALIGNMENT */ && param >= 1 && param <= 8)
+        g_pack_align = param;
+}
+
+static void klgl_ReadPixels(int32_t x, int32_t y, int32_t width, int32_t height,
+                            uint32_t format, uint32_t type, void *pixels) {
+    (void)x; (void)y;
+    int s = gl_slot("glReadPixels");
+    if (s >= 0) g_gl[s].calls++;
+    if (!pixels || width <= 0 || height <= 0) return;
+    unsigned ch;
+    switch (format) {
+    case 0x1908 /* GL_RGBA */: case 0x8D99 /* GL_RGBA_INTEGER */:
+    case 0x80E1 /* GL_BGRA */: ch = 4; break;
+    case 0x1907 /* GL_RGB */: case 0x8D98 /* GL_RGB_INTEGER */: ch = 3; break;
+    case 0x8227 /* GL_RG */: case 0x8228 /* GL_RG_INTEGER */:
+    case 0x190A /* GL_LUMINANCE_ALPHA */: ch = 2; break;
+    case 0x1903 /* GL_RED */: case 0x8D94 /* GL_RED_INTEGER */:
+    case 0x1901 /* GL_STENCIL_INDEX */: case 0x1902 /* GL_DEPTH_COMPONENT */:
+    case 0x1906 /* GL_ALPHA */: case 0x1909 /* GL_LUMINANCE */: ch = 1; break;
+    default: ch = 4; break;
+    }
+    size_t row;
+    switch (type) {
+    /* packed types: bytes per pixel is fixed by the type */
+    case 0x8033 /* UNSIGNED_SHORT_4_4_4_4 */:
+    case 0x8034 /* UNSIGNED_SHORT_5_5_5_1 */:
+    case 0x8363 /* UNSIGNED_SHORT_5_6_5 */:   row = (size_t)width * 2; break;
+    case 0x8035 /* UNSIGNED_INT_2_10_10_10_REV */:
+    case 0x8368 /* UNSIGNED_INT_10F_11F_11F_REV */:
+    case 0x84FA /* UNSIGNED_INT_24_8 */:      row = (size_t)width * 4; break;
+    default: {
+        unsigned csz;
+        switch (type) {
+        case 0x1400 /* BYTE */: case 0x1401 /* UNSIGNED_BYTE */: csz = 1; break;
+        case 0x1402 /* SHORT */: case 0x1403 /* UNSIGNED_SHORT */: csz = 2; break;
+        case 0x1404 /* INT */: case 0x1405 /* UNSIGNED_INT */:
+        case 0x1406 /* FLOAT */: csz = 4; break;
+        default: csz = 1; break;
+        }
+        row = (size_t)width * ch * csz;
+    } break;
+    }
+    size_t align = (size_t)(g_pack_align > 0 ? g_pack_align : 1);
+    size_t stride = (row + align - 1) / align * align;
+    memset(pixels, 0, stride * (size_t)height);
+    static int said;
+    if (!said++) fprintf(stderr, "  [gl] glReadPixels(%d,%d %dx%d fmt 0x%x type 0x%x) -> zeroed %zu bytes (align %zu)\n",
+                         x, y, width, height, format, type, stride * (size_t)height, align);
+}
 
 // ---------------------------------------------------------- the null driver
 //
@@ -1135,10 +1247,60 @@ void kl_egl_dump_shaders(const char *dir) {
     fprintf(stderr, "  [gl] wrote %u shader sources to %s\n", g_nshaders, dir);
 }
 
+// Occlusion / event queries: nothing is ever rendered behind the guest, so a
+// query is immediately "available" with a zero result. A guest that polls
+// GL_QUERY_RESULT_AVAILABLE then reads GL_QUERY_RESULT gets an answer and
+// stops waiting.
+static void klgl_GetQueryObjectuiv(uint32_t id, uint32_t pname, uint32_t *params) {
+    (void)id;
+    if (!params) return;
+    switch (pname) {
+    case 0x8867 /* GL_QUERY_RESULT_AVAILABLE */:
+    case 0x9194 /* GL_QUERY_RESULT_NO_WAIT */:
+        params[0] = 1; break;
+    case 0x8866 /* GL_QUERY_RESULT */:
+    default:
+        params[0] = 0; break;
+    }
+}
+
+static void klgl_GetQueryiv(uint32_t target, uint32_t pname, int32_t *params) {
+    (void)target;
+    if (!params) return;
+    switch (pname) {
+    case 0x8865 /* GL_CURRENT_QUERY */:    params[0] = 0; break;
+    case 0x8864 /* GL_QUERY_COUNTER_BITS */: params[0] = 64; break;
+    default: params[0] = 0; break;
+    }
+}
+
+// Capability state, so glIsEnabled answers for the caps the guest turned on
+// with glEnable/glDisable (both were in the void/no-op class before this; the
+// flag is the ONLY thing a null driver can give back to a query). Bitmap keyed
+// by the cap enum itself, empty ("everything disabled") at start, as GL's
+// initial state defines. Caps outside the map are simply reported "disabled".
+#define KL_GL_CAP_SPAN 0x9000u
+static uint8_t klgl_enabled[KL_GL_CAP_SPAN / 8];
+static void klgl_set_cap(uint32_t cap, int on) {
+    if (cap >= KL_GL_CAP_SPAN) return;
+    uint8_t bit = (uint8_t)(1u << (cap & 7));
+    if (on) klgl_enabled[cap >> 3] |= bit; else klgl_enabled[cap >> 3] &= (uint8_t)~bit;
+}
+static uint8_t klgl_IsEnabled(uint32_t cap) {
+    if (cap >= KL_GL_CAP_SPAN) return 0;
+    return (klgl_enabled[cap >> 3] >> (cap & 7)) & 1;
+}
+static void klgl_Enable(uint32_t cap) { klgl_set_cap(cap, 1); }
+static void klgl_Disable(uint32_t cap) { klgl_set_cap(cap, 0); }
+
 static const struct { const char *name; void *fn; } g_gl_impl[] = {
+    {"glIsEnabled",   (void *)klgl_IsEnabled},
+    {"glEnable",      (void *)klgl_Enable},
+    {"glDisable",     (void *)klgl_Disable},
     {"glGetString",   (void *)klgl_GetString},
     {"glGetStringi",  (void *)klgl_GetStringi},
     {"glGetError",    (void *)klgl_GetError},
+    {"glCheckFramebufferStatus", (void *)klgl_CheckFramebufferStatus},
     {"glGetIntegerv", (void *)klgl_GetIntegerv},
     {"glGetIntegeri_v", (void *)klgl_GetIntegeri_v},
     {"glGetFloatv",     (void *)klgl_GetFloatv},
@@ -1149,6 +1311,12 @@ static const struct { const char *name; void *fn; } g_gl_impl[] = {
     {"glGetProgramResourceiv", (void *)klgl_GetProgramResourceiv},
     {"glGetProgramResourceName", (void *)klgl_GetProgramResourceName},
     {"glGetTexParameteriv", (void *)klgl_GetTexParameteriv},
+    {"glGetFramebufferAttachmentParameteriv", (void *)klgl_GetFramebufferAttachmentParameteriv},
+    {"glGetQueryObjectuiv", (void *)klgl_GetQueryObjectuiv},
+    {"glGetQueryObjectiv",  (void *)klgl_GetQueryObjectuiv},
+    {"glGetQueryiv",        (void *)klgl_GetQueryiv},
+    {"glReadPixels",  (void *)klgl_ReadPixels},
+    {"glPixelStorei", (void *)klgl_PixelStorei},
     {"glTexSubImage2D",  (void *)klgl_TexSubImage2D},
     {"glFenceSync",      (void *)klgl_FenceSync},
     {"glClientWaitSync", (void *)klgl_ClientWaitSync},
@@ -1217,7 +1385,8 @@ static const struct { const char *name; void *fn; } g_gl_impl[] = {
 // recorded, rather than a guess baked in ahead of the trace.
 static const char *const g_gl_void[] = {
     // per-fragment and rasteriser state
-    "glEnable", "glDisable", "glCullFace", "glFrontFace", "glDepthFunc", "glDepthMask",
+    "glCullFace", "glFrontFace", "glDepthFunc", "glDepthMask",
+    "glDepthRangef", "glDepthRange", "glClearDepth",
     "glColorMask", "glColorMaski", "glStencilMask", "glStencilFuncSeparate",
     "glStencilOpSeparate", "glPolygonOffset", "glScissor", "glViewport", "glPixelStorei",
     // glPolygonMode is desktop-GL only (no GLES equivalent); gl4es passes it
@@ -1230,6 +1399,7 @@ static const char *const g_gl_void[] = {
     // this is a no-op — the 1D texture stays unpopulated (a colour ramp / lookup
     // that samples black), which is a visual gap, not a crash.
     "glTexImage1D",
+    "glBlendFunc", "glBlendFunci", "glBlendColor",
     "glBlendEquation", "glBlendEquationi", "glBlendEquationSeparate",
     "glBlendEquationSeparatei", "glBlendFuncSeparate", "glBlendFuncSeparatei",
     "glBlendBarrier",
@@ -1247,7 +1417,8 @@ static const char *const g_gl_void[] = {
     "glBufferSubData", "glCopyBufferSubData", "glFlushMappedBufferRange",
     // textures and samplers
     "glActiveTexture", "glBindTexture", "glBindSampler", "glBindImageTexture",
-    "glSamplerParameteri", "glTexParameterf", "glTexParameteri", "glTexParameteriv",
+    "glSamplerParameteri", "glTexParameterf", "glTexParameterfv", "glTexParameteri",
+    "glTexParameteriv", "glTexParameterIiv", "glTexParameterIuiv",
     "glTexImage2D", "glTexImage3D", "glTexImage2DMultisample",
     "glTexStorage2D", "glTexStorage3D", "glTexStorage2DMultisample",
     "glTexStorage3DMultisample", "glTexSubImage3D",   // glTexSubImage2D has a real impl (texture dump)
@@ -1260,7 +1431,7 @@ static const char *const g_gl_void[] = {
     "glBindAttribLocation", "glProgramParameteri", "glProgramBinary",
     "glTransformFeedbackVaryings",
     // uniforms — the values are handed to a program that will never run
-    "glUniform1i", "glUniform1fv", "glUniform2fv", "glUniform3fv", "glUniform4fv",
+    "glUniform1i", "glUniform1f", "glUniform1fv", "glUniform2fv", "glUniform3fv", "glUniform4fv",
     "glUniform1iv", "glUniform2iv", "glUniform3iv", "glUniform4iv",
     "glUniform1uiv", "glUniform2uiv", "glUniform3uiv", "glUniform4uiv",
     "glUniformMatrix3fv", "glUniformMatrix4fv", "glUniformBlockBinding",
@@ -1275,10 +1446,11 @@ static const char *const g_gl_void[] = {
     // vertex state
     "glBindVertexArray", "glVertexAttribPointer", "glVertexAttribIPointer",
     "glEnableVertexAttribArray", "glDisableVertexAttribArray",
-    "glVertexAttrib4f", "glVertexAttrib4fv",
+    "glVertexAttrib4f", "glVertexAttrib4fv", "glVertexAttribDivisor",
     // the draws — the calls this whole milestone exists to reach
     "glDrawArrays", "glDrawArraysInstanced", "glDrawArraysIndirect",
     "glDrawElements", "glDrawElementsInstanced", "glDrawElementsBaseVertex",
+    "glDrawRangeElements", "glDrawRangeElementsBaseVertex",
     "glDrawElementsInstancedBaseVertex", "glDrawElementsIndirect",
     "glDispatchCompute", "glDispatchComputeIndirect", "glMemoryBarrier",
     "glPatchParameteri",

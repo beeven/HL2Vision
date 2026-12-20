@@ -56,6 +56,8 @@ KL_VTHUNK klv_printf,             klh_printf,            1
 KL_VTHUNK klv_fprintf,            klh_fprintf,           2
 KL_VTHUNK klv_sprintf,            klh_sprintf,           2
 KL_VTHUNK klv_snprintf,           klh_snprintf,          3
+KL_VTHUNK klv_swprintf,           klh_swprintf,          3
+KL_VTHUNK klv_swscanf,            klh_swscanf,           2
 KL_VTHUNK klv_asprintf,           klh_asprintf,          2
 KL_VTHUNK klv_dprintf,            klh_dprintf,           2
 // __sprintf_chk(dst, flag, cap, fmt, ...) — FORTIFY sprintf. Its four named args

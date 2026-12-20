@@ -32,4 +32,11 @@ double   kl_va_fp(kl_va *v);     // double (floats are promoted)
 enum { KL_VA_PRINTF = 0, KL_VA_SCANF = 1 };
 size_t kl_va_marshal(const char *fmt, kl_va *src, void *dst, size_t cap, int mode);
 
+// Wide-format (wchar_t, UTF-32) form of kl_va_marshal: walks a guest wide format
+// string (as handed to vswprintf) and marshals its PRINTF arguments into Darwin's
+// stack layout. Only the format string's character width differs; every argument
+// slot is still 8 bytes. Guest and Darwin wchar_t are both 4 bytes, so %ls/%lc
+// pointers need no translation. Returns bytes written, or (size_t)-1 on overflow.
+size_t kl_va_marshal_w(const wchar_t *fmt, kl_va *src, void *dst, size_t cap, int mode);
+
 #endif

@@ -1857,6 +1857,16 @@ final class KleptonCompositor {
                 loggedGuestEnd = true
                 NSLog("[cp] the guest thread has ended (\(String(cString: kl_app_status())))"
                       + " — everything from here is its last picture, reprojected")
+                // The in-game Exit / finish() ended the guest's main, and with it
+                // the run. On Android Activity.finish() hands the user back to the
+                // launcher; here nothing did: this loop kept presenting the last
+                // picture forever, so Exit read as a freeze and needed a system
+                // gesture to get out. End the process the way Lifecycle does on
+                // background — flush the guest log, then exit — so the system
+                // dismisses the space, returns Home, and the next launch (any
+                // game picked again) is a fresh process.
+                fflush(nil)
+                exit(0)
             }
         }
 

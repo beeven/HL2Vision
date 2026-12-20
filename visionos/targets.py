@@ -625,6 +625,33 @@ TARGETS = {
         "product": "KleptonHalfLife2VR",
         "display": "Half Life 2",
     },
+    "sourcevr": {
+        # SourceVR (com.sourcevrport.hl2vr, tinsarfal/SourceVR 0.1.28) — Source +
+        # SDL2 + OpenXR, entry liblauncher from the APK's native/lib graph.
+        # Data: userdata/sourcevr/srceng (hl2, ep2, episodic, platform) plus the
+        # VR/overlay staging we extract from the APK's blob store.
+        "libs":    None,
+        "srcdir":  "sourcevr/lib/arm64-v8a",
+        "tree":    "sourcevr",
+        "apk":     "sourcevr.apk",
+        "assets":  "sourcevr/assets",
+        "qtplugins": "",
+        "obb":     "obb",
+        "stage_files": "srceng",
+        # The real Android entry is a NativeActivity: libsourcevrbootstrap
+        # (android.app.lib_name=sourcevrbootstrap) validates the runtime graph,
+        # dlopens every blob from apk!/assets/sourcevr/v1/native/blobs/... and
+        # hands the activity to liblauncher's ANativeActivity_onCreate. Klepton's
+        # dlopen has no apk!/assets path, so the native door loads liblauncher.so
+        # straight and calls ANativeActivity_onCreate itself: same call, same env
+        # the Java/bootstrap side would have set (kl_engine_setenv's sourcevr
+        # branch). The sdl2 door (nativeRunMain->LauncherMainAndroid) skipped the
+        # whole NativeActivity lifecycle, which is where VRXR_BootstrapSession runs.
+        "entry":   "liblauncher",
+        "kind":    "native",
+        "product": "KleptonSourceVR",
+        "display": "SourceVR Half-Life 2",
+    },
     "portal": {
         # Portal VR (com.portalVR.source) — Source + SDL2, entry liblauncher.
         # Data: userdata/portal/Source (portal, hl2, platform) -> android-files/Source.

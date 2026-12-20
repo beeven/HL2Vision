@@ -32,6 +32,7 @@ static int native_fail(const char *m) {
 
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <limits.h>
 #include <dirent.h>
 #include <unistd.h>
 #include <errno.h>
@@ -398,10 +399,17 @@ void kl_engine_setenv(const char *libdir, const char *entry_lib, FILE *out) {
         // abort. All the engine .so live in the guest lib dir, so APP_LIB_PATH,
         // APP_MOD_LIB and BASE_PATH all point there. (EXECUTABLE_PATH is not what
         // this port reads; keep it set anyway — it is harmless and some builds do.)
-        setenv("APP_LIB_PATH",    libdir, 1);
-        setenv("APP_MOD_LIB",     libdir, 1);
-        setenv("BASE_PATH",       libdir, 1);
-        setenv("EXECUTABLE_PATH", libdir, 1);
+        {
+            // Same as the sourcevr branch: the device passes an absolute
+            // libdir, a host run's is relative to the repo root and the
+            // launcher wants an absolute directory string.
+            char abslib[PATH_MAX];
+            const char *ld = realpath(libdir, abslib) ? abslib : libdir;
+            setenv("APP_LIB_PATH",    ld, 1);
+            setenv("APP_MOD_LIB",     ld, 1);
+            setenv("BASE_PATH",       ld, 1);
+            setenv("EXECUTABLE_PATH", ld, 1);
+        }
 
         // APP_DATA_PATH is the game content root: the tree stages under
         // <files>/srceng (HL2, valve variant) or <files>/Source (Portal). The
@@ -453,6 +461,89 @@ void kl_engine_setenv(const char *libdir, const char *entry_lib, FILE *out) {
                 if (out) { fprintf(out, "  [env] %s=%s\n", diag[i].port, v); fflush(out); }
             }
         }
+
+        // SourceVR (tinsarfal/SourceVR): the Java side hands liblauncher its whole
+        // world through SOURCEVR_* variables. There is no Java here, so this is
+        // that side, with the same shapes:
+        //   shared content   <files>/srceng           (hl2, platform, episodic, ep2)
+        //   per-game write   <files>/sourcevr_user/<game>
+        //   staged VR layers <files>/sourcevr_runtime_data/v1/vr/<layer>
+        //   staged overlay   <files>/sourcevr_runtime_data/v1/overlay/<game>
+        // The vr/ and overlay/ trees are manifest+blob extractions from the APK
+        // (tools/sourcevr_stage.py), done at staging time because the Java
+        // ProfileAssetStage that normally does it does not exist under Klepton.
+        {
+            extern const char *kl_driver_target_name(void);
+            const char *tn = kl_driver_target_name();
+            if (tn && strcmp(tn, "sourcevr") == 0) {
+                const char *game = getenv("KL_SOURCEVR_GAME");
+                if (!game || !*game) game = "hl2";
+                const char *datadir = getenv("KL_SOURCEVR_DATA_DIR");
+                char sd[1300], wd[1300], dd[1300], vr[2600], ov[1300], ann[1300];
+                if (datadir && *datadir) snprintf(dd, sizeof dd, "%s", datadir);
+                else snprintf(dd, sizeof dd, "%s/sourcevr_runtime_data/v1", files);
+                snprintf(sd, sizeof sd, "%s/srceng", files);
+                snprintf(wd, sizeof wd, "%s/sourcevr_user/%s", files, game);
+                mkdir(sd, 0777);
+                mkdir(wd, 0777);
+
+                {
+                    // The device passes an absolute libdir; a host run's is relative
+                    // to the repo root, and the launcher's module loader wants an
+                    // absolute directory string. Resolve it so both agree.
+                    char abslib[PATH_MAX];
+                    if (realpath(libdir, abslib)) setenv("APP_LIB_PATH", abslib, 1);
+                }
+                setenv("SOURCEVR_SHARED_CONTENT_PATH", sd, 1);
+                setenv("SOURCEVR_WRITE_GAME_PATH", wd, 1);
+                setenv("SOURCEVR_GAME", game, 1);
+                // APK contract: VALVE_GAME_PATH is the user root
+                // (SourceVRPort/user), and SOURCEVR_WRITE_GAME_PATH is
+                // userRoot/<game> (writeGameDir). 
+                {
+                    char ur[1300]; snprintf(ur, sizeof ur, "%s", getenv("KL_SOURCEVR_USER_ROOT") ? getenv("KL_SOURCEVR_USER_ROOT") : files);
+                    if (!getenv("KL_SOURCEVR_USER_ROOT")) snprintf(ur, sizeof ur, "%s/sourcevr_user", files);
+                    setenv("VALVE_GAME_PATH", ur, 1);
+                }
+                setenv("APP_DATA_PATH", sd, 1);
+                setenv("SOURCEVR_APK_PATH", kl_jni_apk_path() ? kl_jni_apk_path() : "", 1);
+                setenv("LANG", "en_US", 0);
+
+                // hl2's layer list as vrLayers() returns it: hla body, VR body, VR.
+                // Other games just take their own name.
+                char vrjoin[2600] = ""; int vrn = 0;
+                if (strcmp(game, "hl2") == 0) {
+                    static const char *const L[] = { "hl2bodyhla", "hl2bodyvr", "hl2vr" };
+                    for (size_t i = 0; i < 3; i++) {
+                        char p2[1200]; struct stat st;
+                        snprintf(p2, sizeof p2, "%s/vr/%s", dd, L[i]);
+                        if (stat(p2, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+                        if (vrn++) strncat(vrjoin, ",", sizeof vrjoin - strlen(vrjoin) - 1);
+                        strncat(vrjoin, p2, sizeof vrjoin - strlen(vrjoin) - 1);
+                    }
+                } else {
+                    char p2[1200]; struct stat st;
+                    snprintf(p2, sizeof p2, "%s/vr/%svr", dd, game);
+                    if (stat(p2, &st) == 0 && S_ISDIR(st.st_mode)) snprintf(vrjoin, sizeof vrjoin, "%s", p2);
+                }
+                if (vrn || vrjoin[0]) setenv("VR_CONTENT_PATH", vrjoin, 1);
+
+                snprintf(ov, sizeof ov, "%s/overlay/%s", dd, game);
+                snprintf(ann, sizeof ann, "%s/overlay/%s/anniversary", dd, game);
+                struct stat sa, so;
+                int ha = (stat(ann, &sa) == 0 && S_ISDIR(sa.st_mode));
+                int ho = (stat(ov,  &so) == 0 && S_ISDIR(so.st_mode));
+                if (ha && ho) snprintf(vrjoin, sizeof vrjoin, "%s,%s", ann, ov), setenv("EXTRAS_VPK_PATH", vrjoin, 1);
+                else if (ho) setenv("EXTRAS_VPK_PATH", ov, 1);
+
+                if (out) {
+                    fprintf(out, "  [env] SOURCEVR_GAME=%s SHARED=%s WRITE=%s\n", game, sd, wd);
+                    fprintf(out, "  [env] VR_CONTENT_PATH=%s\n  [env] EXTRAS_VPK_PATH=%s\n",
+                            getenv("VR_CONTENT_PATH") ? getenv("VR_CONTENT_PATH") : "(unset)",
+                            getenv("EXTRAS_VPK_PATH") ? getenv("EXTRAS_VPK_PATH") : "(unset)");
+                }
+            }
+        }
     }
 }
 
@@ -462,6 +553,12 @@ int kl_native_configure(const char *libdir, const char *entry_lib, FILE *out) {
     if (!entry_lib || !*entry_lib) return native_fail("no entry library");
     snprintf(g_libdir, sizeof g_libdir, "%s", libdir);
     snprintf(g_engine_lib, sizeof g_engine_lib, "%s.so", entry_lib);
+    // Same env the target's Java side would have set before the native entry
+    // runs: xash_* for Xash3D, APP_* / SOURCEVR_* for a launcher-family lib.
+    // Gated on entry_lib inside kl_engine_setenv, so other native guests are
+    // untouched. sourcevr's launcher reads APP_LIB_PATH / VALVE_GAME_PATH /
+    // SOURCEVR_* from here (the sdl2 door had called this; native did not).
+    kl_engine_setenv(libdir, entry_lib, out);
     return 0;
 }
 

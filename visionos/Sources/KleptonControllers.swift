@@ -932,6 +932,9 @@ final class KleptonControllers {
 
     /// Poll the Sense controllers' buttons. Called once per frame from the
     /// render thread, before the guest's frame.
+    private lazy var usesHL2Options = klTargetName() == "hl2"
+    private var rightMenuDown = false
+
     private func pollButtons() {
         guard #available(visionOS 26.0, *) else { return }
 
@@ -972,6 +975,7 @@ final class KleptonControllers {
             .filter { $0.productCategory == GCProductCategorySpatialController }
         var attached = [false, false]
         for c in spatial { attached[Self.hand(of: c)] = true }
+        if !attached[1] { rightMenuDown = false }
 
         lock.lock()
         for i in 0...1 where !attached[i] {
@@ -1077,9 +1081,7 @@ final class KleptonControllers {
             // "Button Menu". Split by HAND, per the user's spec:
             //  - LEFT (Create) keeps the original behaviour: menu AND system
             //    together, exactly as it always was.
-            //  - RIGHT (Options) is the Oculus MENU button (start) alone - the
-            //    old OR also fired system on every press, which read as "not
-            //    sure what this button does".
+            //  - RIGHT (Options) toggles HL2 options or maps to system elsewhere.
             //  - A real Home/PS element, if this visionOS delivers one (check
             //    the "[cp] ... elements:" line), is the system/home bit alone -
             //    the SteamVR dashboard, the Oculus home.
@@ -1155,21 +1157,15 @@ final class KleptonControllers {
                 if pressed("Thumbstick Button") { bits |= OVRPRawButton.rThumbstick }
                 if st.indexTrigger > 0 { bits |= OVRPRawButton.rIndexTrigger }
                 if st.handTrigger  > 0 { bits |= OVRPRawButton.rHandTrigger }
-                // Both bits on both hands. The Oculus Touch interaction profile
-                // splits the pair — the LEFT carries `menu/click` and no
-                // system, the RIGHT carries `system/click` and no menu — so a
-                // hand whose profile does not have the control simply has no
-                // binding to take the bit and cannot cross-fire; and on the
-                // OVRPlugin path OVRInput ORs the two controllers anyway, so
-                // which hand carried it was never observable there either.
-                // Publishing both is what makes the mapping independent of
-                // which Sense controller a given physical button sits on.
-                // RIGHT hand Options = the RIGHT system click, plainly - the
-                // Oculus button's slot on the Touch profile
-                // (oculustouch_right_system_click where Steam Input offers it).
-                // Delivered as this hand's own system bit; what it does is
-                // whatever the user binds to it on the PC.
-                if menuish { bits |= OVRPRawButton.back }
+                // Preserve the right Touch system binding outside HL2.
+                if usesHL2Options {
+                    // Only a fresh sample can release the latch. Frames without
+                    // controller events must not turn a hold into repeated taps.
+                    if menuish && !rightMenuDown {
+                        Task { @MainActor in HL2Options.shared.requestToggle() }
+                    }
+                    rightMenuDown = menuish
+                } else if menuish { bits |= OVRPRawButton.back }
                 if homeish { bits |= OVRPRawButton.back }
             }
             // The guest reads stick *direction* bits as well as the axes — and

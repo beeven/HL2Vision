@@ -93,3 +93,7 @@ visionos/*.xcodeproj/
 # Python bytecode from visionos/targets.py, imported by gen_xcodeproj.py
 visionos/__pycache__/
 tools/__pycache__/
+
+# local staging (SourceVR APK libs) and test-run logs
+/sourcevr/
+engine.log

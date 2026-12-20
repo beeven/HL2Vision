@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <wchar.h>
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include "kl_va.h"
@@ -35,6 +36,20 @@ int klh_sprintf(char *buf, const char *fmt, kl_va *va) {
 int klh_snprintf(char *buf, size_t n, const char *fmt, kl_va *va) {
     KL_MARSHAL(fmt, va, KL_VA_PRINTF);
     return vsnprintf(buf, n, fmt, _ap);
+}
+// swprintf(wchar_t *buf, size_t n, const wchar_t *fmt, ...) -- wide format string,
+// same AAPCS64->Darwin re-marshal as snprintf but through kl_va_marshal_w.
+int klh_swprintf(wchar_t *buf, size_t n, const wchar_t *fmt, kl_va *va) {
+    char _m[512] __attribute__((aligned(16)));
+    if (kl_va_marshal_w(fmt, va, _m, sizeof _m, KL_VA_PRINTF) == (size_t)-1) return -1;
+    return vswprintf(buf, n, fmt, (va_list)_m);
+}
+// swscanf(const wchar_t *s, const wchar_t *fmt, ...) -- wide scanf family: every
+// conversion consumes a POINTER, so marshal with KL_VA_SCANF.
+int klh_swscanf(const wchar_t *s, const wchar_t *fmt, kl_va *va) {
+    char _m[512] __attribute__((aligned(16)));
+    if (kl_va_marshal_w(fmt, va, _m, sizeof _m, KL_VA_SCANF) == (size_t)-1) return -1;
+    return vswscanf(s, fmt, (va_list)_m);
 }
 int klh_asprintf(char **out, const char *fmt, kl_va *va) {
     KL_MARSHAL(fmt, va, KL_VA_PRINTF);
@@ -72,17 +87,26 @@ void kl_hl2_force_create_rendertargets(void) {
     const char *t = kl_driver_target_name();
     if (!t || strcmp(t, "hl2") != 0) return;
     extern kl_image *kl_find_image(const char *);
-    kl_image *cl = kl_find_image("libclient.so");
     kl_image *sv = kl_find_image("libsourcevr.so");
     kl_image *ms = kl_find_image("libmaterialsystem.so");
+    // HL2 ships libclient.so; Ep1/Ep2 load libclient_episodic.so (the engine logs
+    // `Android engine client selection: client_episodic`). Both store the
+    // "SourceVirtualReality001" CreateInterface result at <client>+adrp 0x??e000,
+    // offset 0x840: libclient 0xeee840 (xref 0x8b3a08), libclient_episodic
+    // 0xf2e840 (xref 0x8d3d3c). Pick by which image is actually loaded.
+    size_t gsv_off = 0xeee840;
+    kl_image *cl = kl_find_image("libclient_episodic.so");
+    if (cl) gsv_off = 0xf2e840;
+    else cl = kl_find_image("libclient.so");
     if (!cl || !sv || !ms) { fprintf(stderr, "  [hl2rt] client/sourcevr/matsys not loaded yet\n"); return; }
-    void **slot = (void **)((unsigned char *)kl_base(cl) + 0xcce4a8);
+    void **slot = (void **)((unsigned char *)kl_base(cl) + gsv_off);
     void *sourcevr = *slot;
     if (!sourcevr) { fprintf(stderr, "  [hl2rt] g_pSourceVR NULL — waiting\n"); return; }
     // CreateRenderTargets takes (this, IMaterialSystem*) — matsys is arg1. matsys is the static
-    // g_MaterialSystem singleton at libmaterialsystem+0x1b2150 (.bss). Found DETERMINISTICALLY:
-    // the InterfaceReg static-init at libmaterialsystem 0xf2884 registers factory 0xe1df0 for
-    // "VMaterialSystem081", and that factory is `adrp x0,0x1b2000; add x0,x0,0x150; ret` — i.e.
+    // g_MaterialSystem singleton at libmaterialsystem+0x1b2260 (.bss), 1.03.5 libs. Found
+    // DETERMINISTICALLY: VMaterialSystem081 xref at libmaterialsystem 0xf2eb4 registers factory
+    // 0xe2414 (the old 0x1b2150/0xe1df0 were 1.03.5-stale), and that factory is
+    // `adrp x0,0x1b2000; add x0,x0,0x260; ret` — i.e.
     // it returns &g_MaterialSystem. This is EXACTLY the object CreateInterface returns and the
     // engine passes to CreateRenderTargets. Its ctor runs at library load, so the vtable is set
     // well before the first frame — no scan (false transient-.data matches), no guest call
@@ -91,7 +115,7 @@ void kl_hl2_force_create_rendertargets(void) {
     extern const char *kl_addr_image(const void *, size_t *);
     size_t off = 0;
     unsigned char *msb = (unsigned char *)kl_base(ms);
-    void *matsys = (void *)(msb + 0x1b2150);   // g_MaterialSystem singleton (deterministic)
+    void *matsys = (void *)(msb + 0x1b2260);   // g_MaterialSystem singleton (deterministic)
     // Vtable sanity: a real C++ object's vtable pointer (first word) must land inside its own
     // library's mapping. Verify both objects before we hand control to guest code.
     void *vt_sv = *(void **)sourcevr;
@@ -111,7 +135,7 @@ void kl_hl2_force_create_rendertargets(void) {
     }
     // The vtable POINTER being in libmaterialsystem is not enough — the bogus object from the
     // wrong CreateInterface address had exactly that, yet vtable[0x58]=0x232 (garbage) faulted
-    // the blr at libsourcevr+0xec18. Validate the actual slot CreateRenderTargets dispatches.
+    // the blr at libsourcevr+0x11c60. Validate the actual slot CreateRenderTargets dispatches.
     void *slot58 = *(void **)((unsigned char *)vt_ms + 0x58);
     const char *own_slot = kl_addr_image(slot58, &off);
     fprintf(stderr, "  [hl2rt] sanity: matsys vtable[0x58]=%p in %s\n",
@@ -121,23 +145,24 @@ void kl_hl2_force_create_rendertargets(void) {
         return;
     }
     done = 1;
-    // CreateRenderTargets entry = libsourcevr 0xec80 (re-derived for the CURRENT deployed APK —
-    // hl2.apk 2026-08-30; earlier 0xebe4/0xec64 were from a STALE build and every forced call ran
-    // garbage code, which is what produced the phantom 0x232 crashes and "deadlocks"). AAPCS
-    // prologue at 0xec80: sub sp,0x70; stp x29/x30; mov x20,x1=matsys; mov x19,x0=this;
-    // bl 0xf058 (cleanup); str x20,[x19,0x2c0]; cbz x20 -> "without material system"; then it
-    // dispatches matsys->vtable[0x58]. Found via string xref (retained@0x4744, guard@0x8063).
-    void (*fn)(void *, void *) = (void (*)(void *, void *))((unsigned char *)kl_base(sv) + 0xec80);
+    // CreateRenderTargets entry = libsourcevr 0x11cc8 for the 1.03.5 libs (hl2.apk libs dated
+    // 2026-12-03; the 0xec80 in the older notes was the 2026-08-30 APK and is mid-function in
+    // this lib). Text xref at libsourcevr 0x11d7c ("CreateRenderTargets called without material
+    // system") pins it. Prologue at 0x11cc8: sub sp,0x70; stp x29/x30; mov x20,x1=matsys;
+    // mov x19,x0=this; bl 0x120c8 (cleanup); str x20,[x19,0x6f8]; cbz x20 -> "without material
+    // system"; then it dispatches matsys->vtable[0x58].
+    void (*fn)(void *, void *) = (void (*)(void *, void *))((unsigned char *)kl_base(sv) + 0x11cc8);
     unsigned char *svo = (unsigned char *)sourcevr;
-    fprintf(stderr, "  [hl2rt] sourcevr fields: 2c0(matsys)=%p 2c8=%p 2d0=%p 2d8=%p 2e0=%p\n",
-            *(void **)(svo + 0x2c0), *(void **)(svo + 0x2c8),
-            *(void **)(svo + 0x2d0), *(void **)(svo + 0x2d8), *(void **)(svo + 0x2e0));
+    fprintf(stderr, "  [hl2rt] sourcevr fields: 6f8(matsys)=%p 700=%p 708=%p 710=%p 718=%p\n",
+            *(void **)(svo + 0x6f8), *(void **)(svo + 0x700),
+            *(void **)(svo + 0x708), *(void **)(svo + 0x710), *(void **)(svo + 0x718));
     // The RTs come back NULL unless the material system is inside a BeginRenderTargetAllocation/
     // EndRenderTargetAllocation block — CreateNamedRenderTargetTextureEx checks a byte flag at
-    // matsys+0x3078 (libmaterialsystem 0xeb938: mov w8,0x3078; ldrb w8,[this,x8]; cbz -> "Tried
-    // to create render target outside of ... block"). The engine brackets its CreateRenderTargets
-    // call with matsys->Begin/EndRenderTargetAllocation(); we set the flag those toggle.
-    unsigned char *alloc_flag = (unsigned char *)matsys + 0x3078;
+    // matsys+0x3088 in 1.03.5 libs (libmaterialsystem 0xebf04: mov w8,0x3088; ldrb w8,[this,x8];
+    // cbz -> "Tried to create render target outside of ... block"; was 0x3078 in the older APK).
+    // The engine brackets its CreateRenderTargets call with
+    // matsys->Begin/EndRenderTargetAllocation(); we set the flag those toggle.
+    unsigned char *alloc_flag = (unsigned char *)matsys + 0x3088;
     unsigned char saved_flag = *alloc_flag;
     *alloc_flag = 1;
     fprintf(stderr, "  [hl2rt] force CreateRenderTargets(sourcevr=%p, matsys=%p) fn=%p alloc_flag %d->1\n",

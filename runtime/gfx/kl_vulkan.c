@@ -591,6 +591,33 @@ static void dev_resolve(klvk_device *d) {
 #undef R
 }
 
+// DXVK's D3D9/D3D11 GetDeviceFeatures hard-codes geometryShader and
+// shaderCullDistance to VK_TRUE regardless of what the physical device reports
+// (fine on Adreno, where both exist; MoltenVK's visionOS port reports both
+// FALSE and MoltenVK's vkCreateDevice rejects the request with
+// VK_ERROR_FEATURE_NOT_PRESENT). Clear any requested bit the real device does
+// not offer, so the create succeeds with the largest feature set the hardware
+// can actually honour. Only ever CLEARS bits — never enables anything.
+static void klvk_clamp_requested_features(VkPhysicalDeviceFeatures *req,
+                                          const VkPhysicalDeviceFeatures *sup,
+                                          const char *where) {
+    uint32_t r[sizeof *req / sizeof(uint32_t)];
+    uint32_t sv[sizeof *sup / sizeof(uint32_t)];
+    memcpy(r, req, sizeof *req);
+    memcpy(sv, sup, sizeof *sup);
+    for (size_t i = 0; i < sizeof r / sizeof r[0]; i++) {
+        if (r[i] && !sv[i]) {
+            static int said;
+            if (said < 12) { said++;
+                VKI("vkCreateDevice: dropping unsupported feature #%zu from %s "
+                    "(requested VK_TRUE, device reports VK_FALSE)\n", i + 1, where);
+            }
+            r[i] = 0;
+        }
+    }
+    memcpy(req, r, sizeof *req);
+}
+
 static VkResult klvk_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInfo *ci,
                                   const VkAllocationCallbacks *alloc, VkDevice *out) {
     PFN_vkCreateDevice real = (PFN_vkCreateDevice)real_gipa(g_instance, "vkCreateDevice");
@@ -640,6 +667,29 @@ static VkResult klvk_CreateDevice(VkPhysicalDevice phys, const VkDeviceCreateInf
     mine.ppEnabledExtensionNames = keep.names;
     mine.enabledLayerCount = 0;
     mine.ppEnabledLayerNames = NULL;
+
+    // Clamp the requested features to what the physical device actually reports
+    // (see klvk_clamp_requested_features above): both the old-style
+    // pEnabledFeatures and any VkPhysicalDeviceFeatures2 in the pNext chain.
+    VkPhysicalDeviceFeatures sup_features;
+    memset(&sup_features, 0, sizeof sup_features);
+    PFN_vkGetPhysicalDeviceFeatures gpdp =
+        (PFN_vkGetPhysicalDeviceFeatures) real_gipa(g_instance, "vkGetPhysicalDeviceFeatures");
+    if (gpdp && ci) {
+        gpdp(phys, &sup_features);
+        if (mine.pEnabledFeatures) {
+            VkPhysicalDeviceFeatures clamped = *mine.pEnabledFeatures;
+            klvk_clamp_requested_features(&clamped, &sup_features, "pEnabledFeatures");
+            mine.pEnabledFeatures = &clamped;
+        }
+        for (const VkBaseInStructure *b = (const VkBaseInStructure *)mine.pNext; b; b = b->pNext) {
+            if (b->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+                VkPhysicalDeviceFeatures2 *f2 = (VkPhysicalDeviceFeatures2 *)b;
+                klvk_clamp_requested_features(&f2->features, &sup_features,
+                                              "VkPhysicalDeviceFeatures2");
+            }
+        }
+    }
 
     VkResult r = real(phys, &mine, alloc, out);
     free(have);

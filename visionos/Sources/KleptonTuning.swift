@@ -95,23 +95,26 @@ final class KleptonTuning: ObservableObject {
 
 /// The panel. Lives in the boot window, which stays open beside the immersive
 /// space — so the guest keeps rendering while these move.
+enum AlignmentPage { case sense, openXR }
+
 struct TuningView: View {
+    var page: AlignmentPage? = nil
     @ObservedObject private var tune = KleptonTuning.shared
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Controller alignment").font(.headline)
+            if page == nil { Text("Controller alignment").font(.headline) }
             Text("The X term is mirrored for the left hand. Grip-frame axes: "
                  + "−Z points, +Y up, +X right.")
                 .font(.caption).foregroundStyle(.secondary)
 
-            Group {
+            if page != .openXR {
                 deg("Sense pitch", $tune.ui.sensePitch, -90 ... 90)
                 vec("Sense pivot", $tune.ui.sensePivot)
                 vec("Sense offset", $tune.ui.sensePos)
             }
-            Divider()
-            Group {
+            if page == nil { Divider() }
+            if page != .sense {
                 deg("OpenXR grip pitch", $tune.ui.gripPitch, -90 ... 90)
                 deg("OpenXR aim pitch",  $tune.ui.aimPitch,  -90 ... 90)
                 vec("OpenXR grip pivot", $tune.ui.gripPivot)
@@ -120,7 +123,23 @@ struct TuningView: View {
             Divider()
             HStack {
                 Button("Log as environment") { NSLog("[tune] \(tune.asEnvironment())") }
-                Button("Reset") { tune.ui = KLTune() }
+                if page != nil { Spacer() }
+                Button("Reset") {
+                    let defaults = KLTune()
+                    var next = tune.ui
+                    if page != .openXR {
+                        next.sensePitch = defaults.sensePitch
+                        next.sensePivot = defaults.sensePivot
+                        next.sensePos = defaults.sensePos
+                    }
+                    if page != .sense {
+                        next.gripPitch = defaults.gripPitch
+                        next.aimPitch = defaults.aimPitch
+                        next.gripPivot = defaults.gripPivot
+                        next.gripPos = defaults.gripPos
+                    }
+                    tune.ui = next
+                }
             }
             // Shown as well as logged: reading a value off the panel beats
             // going to find the log for it, and this is what gets pasted.
@@ -142,7 +161,28 @@ struct TuningView: View {
         }
     }
 
-    private func vec(_ label: String, _ value: Binding<SIMD3<Float>>) -> some View {
+    @ViewBuilder private func vec(_ label: String, _ value: Binding<SIMD3<Float>>) -> some View {
+        if page != nil {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(label).font(.headline)
+                vectorRow("X", value.x)
+                vectorRow("Y", value.y)
+                vectorRow("Z", value.z)
+            }
+        } else {
+            legacyVector(label, value)
+        }
+    }
+
+    private func vectorRow(_ name: String, _ value: Binding<Float>) -> some View {
+        HStack {
+            Text(name).frame(width: 22)
+            Slider(value: value, in: -0.12 ... 0.12, step: 0.005)
+            Text(String(format: "%+.3f", value.wrappedValue)).monospacedDigit()
+        }
+    }
+
+    private func legacyVector(_ label: String, _ value: Binding<SIMD3<Float>>) -> some View {
         HStack {
             Text(label).frame(width: 170, alignment: .leading)
             // ±12 cm covers every offset measured so far (the largest was 8 cm

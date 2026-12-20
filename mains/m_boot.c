@@ -9,6 +9,7 @@
 // Metal stand-in for Compositor Services, and how far to go — KL_LIFECYCLE,
 // KL_FRAMES, KL_SLINK_MAIN, KL_GAP_ONLY.
 #include <ctype.h>
+#include <limits.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <pthread.h>
@@ -718,6 +719,16 @@ static int recon_run(int view_pump) {
         kl_mtl_provider_install();
         if (kl_driver_lifecycle_begin(stdout) != 0) return fail(kl_driver_error());
 
+        // SDL2/SDL3-style doors (hl1, hl2, portal, sourcevr) run their own main
+        // on the thread nativeRunMain/nativeInitMainThread spawned above. They
+        // have no nativeRender to pump: the main thread only has to stay in the
+        // looper pump long enough for the guest's frame loop to work, which is
+        // what native_door_run already does for UE4/JKXR. Without this the run
+        // reported and _exit(0)'d some 50 ms after the thread started.
+        if (TARGET->kind == KL_GUEST_SDL2 || TARGET->kind == KL_GUEST_GLES3JNI ||
+            TARGET->kind == KL_GUEST_NATIVE)
+            return pump_and_report(kl_driver_pump_default(), 0);
+
         // One nativeRender is the engine's first frame and it is almost all
         // setup — no scene is loaded and nothing is drawn yet, which is why
         // the GL surface looked so small. KL_FRAMES pumps the render loop
@@ -996,6 +1007,15 @@ int main(int argc, char **argv) {
         return 1;
     }
     LIBDIR = TARGET->libdir;
+    {
+        // The target table spells the guest library directory relative to the
+        // repo; the device hands the same door an absolute one. Doors whose
+        // guest chdir()s (sourcevr's launcher chdirs to VALVE_GAME_PATH) must
+        // get the absolute form here too, or every DT_NEEDED after the chdir
+        // resolves against the wrong directory.
+        static char abslib[PATH_MAX];
+        if (realpath(LIBDIR, abslib)) LIBDIR = abslib;
+    }
     if (argc > 0 && argv[0] && *argv[0]) g_argv0 = argv[0];
     printf("=== target: %s (%s, %s) ===\n", TARGET->name, LIBDIR, TARGET->apk);
 
@@ -1020,7 +1040,7 @@ int main(int argc, char **argv) {
         // run take a path neither of them has any business on.
         if (DOOR == KL_SLINK_SHELL) kl_jni_set_vrlink_handoff(slink_vrlink_handoff);
     } else {
-        kl_target_apply_host(TARGET, NULL);
+        kl_target_apply_host(TARGET, LIBDIR);   // LIBDIR is absolutised above
     }
     kl_driver_init(TARGET, LIBDIR, DOOR);
 

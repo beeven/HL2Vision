@@ -3,8 +3,10 @@
 // with the SDL soname at 2 and the entry library/function taken from the target.
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include "klepton.h"
@@ -24,7 +26,96 @@ static char  g_entry[256];        // "libxash.so" / "liblauncher.so"
 static char  g_mainfn[64];        // "SDL_main" / "LauncherMainAndroid"
 static char  g_error[256];
 static FILE *g_out;
+// The guest's main (SDL_main / LauncherMainAndroid) returning is the run ending:
+// in-game Exit shuts the engine down and SDL_main comes back. The guest thread
+// is parked in kl_sdl2_pump, which watches only g_guest_quit, so without this
+// the pump stayed in its nanosleep loop forever, kl_app_guest_state() never
+// dropped and the compositor kept reprojecting the last picture — "Exit" froze
+// the picture and only a system gesture got the user out of the immersive
+// space. Set from sdl2_thread as it leaves; kl_sdl2_pump turns it into a return.
+static volatile int g_main_returned;
+static volatile int g_main_rc;
 
+// ---- HL2Quest campaign menu background -------------------------------------
+// The engine takes the menu background map from scripts/ChapterBackgrounds.txt
+// and loads its BSP through the server's world-model path, which resolves
+// under the base game dir (<files>/srceng/hl2) — see the "/srceng/maps/"
+// fallback in runtime/libc/kl_libc.c.  Episode One/Two ship their own chapter
+// table and ep<k>_background*.bsp maps in their own game dirs, so with
+// "-game episodic" the engine still read HL2's table and loaded background01
+// (HL2's train station) under client_episodic.  At launch stage the selected
+// campaign's chapter table into hl2/scripts and copy the maps it names into
+// hl2/maps; HL2 gets its pristine table back from chapterbackgrounds.hl2.txt.
+static int hl2x_exists(const char *p) {
+    struct stat st;
+    return stat(p, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int hl2x_copy(const char *src, const char *dst, FILE *out) {
+    FILE *in = fopen(src, "rb");
+    if (!in) return 0;
+    FILE *o = fopen(dst, "wb");
+    if (!o) { fclose(in); return 0; }
+    char b[65536]; size_t n; int ok = 1;
+    while ((n = fread(b, 1, sizeof b, in)) > 0)
+        if (fwrite(b, 1, n, o) != n) { ok = 0; break; }
+    fclose(in);
+    if (fclose(o) != 0) ok = 0;
+    if (out) fprintf(out, "  [hl2bg] copy %s -> %s : %s\n", src, dst, ok ? "ok" : "FAILED");
+    return ok;
+}
+
+static void hl2x_stage_background(const char *gm, FILE *out) {
+    const char *files = kl_jni_files_dir();
+    if (!files || !*files) return;
+    char root[1024], src[1400], dst[1400];
+    snprintf(root, sizeof root, "%s/srceng", files);
+    snprintf(dst, sizeof dst, "%s/hl2/scripts/chapterbackgrounds.txt", root);
+    if (strcmp(gm, "hl2") == 0)
+        snprintf(src, sizeof src, "%s/hl2/scripts/chapterbackgrounds.hl2.txt", root);
+    else
+        snprintf(src, sizeof src, "%s/%s/scripts/chapterbackgrounds.txt", root, gm);
+    if (!hl2x_exists(src)) {
+        if (out) fprintf(out, "  [hl2bg] %s: no chapter table at %s — left as is\n", gm, src);
+        return;
+    }
+    hl2x_copy(src, dst, out);
+    FILE *t = fopen(dst, "rb");
+    if (!t) return;
+    static char text[16384];
+    size_t n = fread(text, 1, sizeof text - 1, t);
+    fclose(t);
+    text[n] = 0;
+    char seen[16][64]; int nseen = 0;
+    for (size_t i = 0; i < n; ) {
+        if (text[i] != '"') { i++; continue; }
+        size_t j = ++i;
+        while (j < n && text[j] != '"' && text[j] != '\n') j++;
+        if (j >= n || text[j] != '"') break;
+        size_t len = j - i;
+        if (len > 0 && len < 63 && memchr(text + i, '/', len) == NULL) {
+            char name[64]; memcpy(name, text + i, len); name[len] = 0;
+            if (strstr(name, "background") && nseen < 16) {
+                int dup = 0;
+                for (int k = 0; k < nseen; k++) if (strcmp(seen[k], name) == 0) dup = 1;
+                if (!dup) {
+                    memcpy(seen[nseen++], name, len + 1);
+                    char want[1500];
+                    snprintf(want, sizeof want, "%s/hl2/maps/%s.bsp", root, name);
+                    if (!hl2x_exists(want)) {
+                        char cand[3][1500];
+                        snprintf(cand[0], sizeof cand[0], "%s/%s/custom/hl2quest_pcvr_campaign/maps/%s.bsp", root, gm, name);
+                        snprintf(cand[1], sizeof cand[1], "%s/%s/maps/%s.bsp", root, gm, name);
+                        snprintf(cand[2], sizeof cand[2], "%s/hl2/maps/%s.bsp", root, name);
+                        for (int k = 0; k < 2; k++)
+                            if (hl2x_exists(cand[k])) { hl2x_copy(cand[k], want, out); break; }
+                    }
+                }
+            }
+        }
+        i = j + 1;
+    }
+}
 static int sdl2_fail(const char *msg) {
     snprintf(g_error, sizeof g_error, "%s", msg);
     return -1;
@@ -141,12 +232,61 @@ static void *sdl2_thread(void *arg) {
     // them CreateRenderTargets never runs -> "Eye copy skipped: render target unavailable" ->
     // black (see hl2-quest-reference-trace). Supply the real Quest command line.
     else if (t && strcmp(t, "hl2") == 0) {
-        defarg = "-game hl2 -vr -vr-foveation 1 -vr-combine-capture-size 512 "
-                 "-vr-water-reflection-size 768 -language english ";
+        // KL_HL2_GAME selects the game directory (-game value): hl2 (default),
+        // episodic (Episode One) or ep2 (Episode Two). Same data tree, per-game
+        // gameinfo.txt; CommandLine::FindParm returns the FIRST -game, so the
+        // override has to replace this default rather than ride KL_SDL2_ARGS.
+        static char g[256];
+        const char *gm = getenv("KL_HL2_GAME");
+        if (!gm || !*gm) gm = "hl2";
+        // Android ValveActivity2 sets this alongside -game, and the engine
+        // prefers it over the command line to pick the campaign's client/server
+        // library (client vs client_episodic/server_episodic) and the menu set.
+        // Without it Ep1/Ep2 run HL2's client: the menu stays "HALF-LIFE 2: VR
+        // STANDALONE EDITION" and the background is HL2's map.
+        setenv("HL2QUEST_GAME", gm, 1);
+        hl2x_stage_background(gm, out);
+        // Diagnostics: KL_HL2_NOVR / KL_HL2_NOLANG drop the corresponding args
+        // (bisecting what changed once argv actually reaches the engine).
+        static char x[320];
+        x[0] = 0;
+        if (!kl_env_on("KL_HL2_NOVR", 0))
+            snprintf(x + strlen(x), sizeof x - strlen(x),
+                     "-vr -vr-foveation 1 -vr-combine-capture-size 512 "
+                     "-vr-water-reflection-size 768 ");
+        if (!kl_env_on("KL_HL2_NOLANG", 0))
+            snprintf(x + strlen(x), sizeof x - strlen(x), "-language english ");
+        snprintf(g, sizeof g, "-game %s %s", gm, x);
+        // Diagnostics: KL_HL2_NOARGS reproduces the pre-setArgs state (engine argc==0:
+        // no -game/-vr args, setArgs not called) to bisect audio/feature regressions.
+        if (kl_env_on("KL_HL2_NOARGS", 0)) g[0] = 0;
+        defarg = g;
     }
     const char *a = getenv("KL_SDL2_ARGS");
     if (*defarg || (a && *a)) {
         snprintf(argbuf, sizeof argbuf, "%s%s", defarg, (a && *a) ? a : "");
+        if (out) fprintf(out, "  [sdl2] engine argv: %s\n", argbuf);
+        // Source's Android launcher (Hilary, liblauncher.so) does NOT read the
+        // JNI String[] passed to LauncherMainAndroid: the Java side first calls
+        // static setArgs(String) (ValveActivity2.setArgs), which copies the whole
+        // command line into a global that LauncherMain tokenizes. Without that
+        // call the engine sees argc==0: "-game episodic"/"-vr" are ignored, the
+        // FS stays on hl2/gameinfo.txt and Ep1/Ep2 get HL2's search paths (missing
+        // VMT includes, wrong background). Mirror the Java call chain here.
+        if (strcmp(g_mainfn, "LauncherMainAndroid") == 0) {
+            kl_image *entry = kl_find_image(libpath);
+            int (*setargs)(void *, void *, void *) = entry
+                ? (int (*)(void *, void *, void *))
+                      kl_sym(entry, "Java_com_valvesoftware_ValveActivity2_setArgs")
+                : NULL;
+            if (setargs) {
+                if (out) fprintf(out, "  [sdl2] ValveActivity2.setArgs(%u bytes)\n",
+                                 (unsigned)strlen(argbuf));
+                setargs(env, cls, kl_jni_new_string(argbuf));
+            } else if (out) {
+                fprintf(out, "  [sdl2] WARNING: ValveActivity2.setArgs not found in %s\n", g_entry);
+            }
+        }
         for (char *tok = strtok(argbuf, " \t");
              tok && argc < (int)(sizeof argv / sizeof argv[0]);
              tok = strtok(NULL, " \t"))
@@ -161,6 +301,11 @@ static void *sdl2_thread(void *arg) {
         env, cls, kl_jni_new_string(libpath), kl_jni_new_string(g_mainfn), jargs);
     kl_jni_local_frame_pop();
     if (out) { fprintf(out, "  [sdl2] nativeRunMain returned %d\n", rc); fflush(out); }
+    // The run is over (Exit / finish()). Let kl_sdl2_pump return so the guest
+    // thread finishes and the app can end the run instead of holding a frozen
+    // picture.
+    g_main_rc = rc;
+    g_main_returned = 1;
 
     if (g_slot[2]) {
         if (out) { fprintf(out, "  [sdl2] nativeCleanupMainThread()\n"); fflush(out); }
@@ -253,7 +398,8 @@ double kl_sdl2_pump(double seconds, const volatile int *quit) {
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     double elapsed = 0;
     struct timespec iv = { 0, 100 * 1000 * 1000 };
-    for (unsigned t = 0; (quit ? !*quit : 1) && (seconds < 0 || elapsed < seconds); t++) {
+    for (unsigned t = 0; (quit ? !*quit : 1) && !g_main_returned
+                         && (seconds < 0 || elapsed < seconds); t++) {
         nanosleep(&iv, NULL);
         if ((t + 1) % 10 == 0) kl_jni_drain_ui_tasks();
         struct timespec now; clock_gettime(CLOCK_MONOTONIC, &now);

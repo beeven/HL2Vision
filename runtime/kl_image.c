@@ -71,6 +71,7 @@ static void *x18_img_data_at(void *vctx, uint64_t va, size_t len) {
 
 #define PT_LOAD 1
 #define PT_DYNAMIC 2
+#define PT_TLS 7
 #define PT_GNU_RELRO 0x6474e552
 #define PF_X 1
 #define PF_W 2
@@ -112,6 +113,7 @@ static void *x18_img_data_at(void *vctx, uint64_t va, size_t len) {
 #define R_AARCH64_GLOB_DAT  1025
 #define R_AARCH64_JUMP_SLOT 1026
 #define R_AARCH64_RELATIVE  1027
+#define R_AARCH64_TLSDESC   1031
 #define STB_WEAK 2
 
 struct kl_image {
@@ -141,6 +143,7 @@ struct kl_image {
     unsigned    missing_n, missing_cap;
     const char **weak;         // ...and the weak ones, deliberately left NULL
     unsigned    weak_n, weak_cap;
+    int         tls_module_plus1;   // 0 = no PT_TLS; else 1 + index into g_tls_mods
     void       *dl_handle;     // set when the image arrived as a translated
                                // Mach-O dylib; then dyld owns the mapping
 };
@@ -420,6 +423,76 @@ static uint64_t sym_value(kl_image *img, uint32_t idx, const char **name_out) {
     return (uint64_t)(uintptr_t)ext;      // 0 if unresolved
 }
 
+
+// ---------- guest TLS (TLSDESC) ----------
+// A handful of SourceVR libraries (libvrxr, liblauncher) have PT_TLS and take
+// their thread_locals through TLSDESC: the code loads a 16-byte descriptor,
+// calls descriptor[0] with x0 = &descriptor, and treats the returned x0 as a
+// TP-relative offset (bionic's TLSDESC ABI returns an offset, not an address):
+//     mrs x22, tpidr_el0 ; ldr w19, [x22, x0]
+// Klepton rewrites that tpidr_el0 read to tpidrro_el0, so TP is Darwin's
+// thread pointer and there is no room for a guest block relative to it. The
+// resolver therefore answers the signed difference between our per-thread
+// block and the current TP: TP + (block - TP) == block in the caller's
+// 64-bit index address. Each PT_TLS image gets one pthread-key-managed block
+// per thread (calloc + a copy of the image's initial TLS bytes, if any).
+typedef struct {
+    pthread_key_t key;
+    size_t        size;
+    const uint8_t *init;
+    size_t        init_size;
+    int           key_ok;
+} kl_tls_mod;
+
+static kl_tls_mod g_tls_mods[64];
+static int         g_tls_mods_n;
+static pthread_mutex_t g_tls_mods_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static void kl_tls_block_free(void *p) { free(p); }
+
+static int kl_tls_register(const uint8_t *init, size_t init_size, size_t memsz) {
+    if (memsz == 0) return -1;
+    if (memsz > (size_t)1 << 24) return -1;      // absurd; refuse rather than reserve
+    pthread_mutex_lock(&g_tls_mods_mu);
+    if (g_tls_mods_n >= (int)(sizeof g_tls_mods / sizeof g_tls_mods[0])) {
+        pthread_mutex_unlock(&g_tls_mods_mu);
+        return -1;
+    }
+    int i = g_tls_mods_n++;
+    g_tls_mods[i].size = memsz;
+    g_tls_mods[i].init = init;
+    g_tls_mods[i].init_size = init_size < memsz ? init_size : memsz;
+    g_tls_mods[i].key_ok = pthread_key_create(&g_tls_mods[i].key, kl_tls_block_free) == 0;
+    pthread_mutex_unlock(&g_tls_mods_mu);
+    if (!g_tls_mods[i].key_ok) { g_tls_mods_n--; return -1; }
+    return i;
+}
+
+static void *kl_tls_block(int mod) {
+    if (mod < 0 || mod >= g_tls_mods_n || !g_tls_mods[mod].key_ok) return NULL;
+    void *b = pthread_getspecific(g_tls_mods[mod].key);
+    if (b) return b;
+    size_t sz = g_tls_mods[mod].size;
+    b = calloc(1, sz ? sz : 1);
+    if (!b) return NULL;
+    if (g_tls_mods[mod].init && g_tls_mods[mod].init_size)
+        memcpy(b, g_tls_mods[mod].init, g_tls_mods[mod].init_size);
+    pthread_setspecific(g_tls_mods[mod].key, b);
+    return b;
+}
+
+// Descriptor layout: [0] = this function, [1] = (module << 32) | (int32)off.
+// Returns the offset the caller will add to its TPIDRRO_EL0 value.
+static uint64_t kl_tlsdesc_resolve(uint64_t *desc) {
+    int     mod = (int)(desc[1] >> 32);
+    int32_t off = (int32_t)(uint32_t)desc[1];
+    void    *b   = kl_tls_block(mod);
+    uintptr_t tp;
+    __asm__ volatile("mrs %0, tpidrro_el0" : "=r"(tp));
+    if (!b) return 0;
+    return (uint64_t)((uintptr_t)b + (intptr_t)off - tp);
+}
+
 static int apply_relocs(kl_image *img, const Elf64_Rela *r, size_t count) {
     for (size_t i = 0; i < count; i++, r++) {
         uint64_t *slot = (uint64_t *)(img->base + r->r_offset);
@@ -469,6 +542,18 @@ static int apply_relocs(kl_image *img, const Elf64_Rela *r, size_t count) {
             if (type == R_AARCH64_ABS64) img->stats.abs64++;
             else if (type == R_AARCH64_GLOB_DAT) img->stats.glob_dat++;
             else img->stats.jump_slot++;
+            break;
+        }
+        case 1031: {   // R_AARCH64_TLSDESC — see kl_tlsdesc_resolve above
+            if (!img->tls_module_plus1) {
+                err("TLSDESC at %#llx in an image with no PT_TLS",
+                    (unsigned long long)r->r_offset);
+                return -1;
+            }
+            slot[0] = (uint64_t)(uintptr_t)&kl_tlsdesc_resolve;
+            slot[1] = ((uint64_t)(uint32_t)(img->tls_module_plus1 - 1) << 32) |
+                      (uint32_t)(int32_t)r->r_addend;
+            img->stats.glob_dat++;
             break;
         }
         default:
@@ -592,6 +677,21 @@ static int bind_dynamic(kl_image *img, const Elf64_Phdr *ph, int phnum, uint64_t
         }
     }
     if (!img->symtab || !img->strtab) { err("missing DT_SYMTAB/DT_STRTAB"); return -1; }
+
+    // Register this image's PT_TLS block (if any) BEFORE relocations run: the
+    // TLSDESC entries in APS2 carry only an addend and need the module index.
+    // The initial bytes are read from the mapped image, which is still the
+    // link-time copy here; blocks are created lazily (after relocations) and
+    // copy init bytes at creation time, so they see the relocated values.
+    for (int i = 0; i < phnum; i++) {
+        if (ph[i].p_type != PT_TLS) continue;
+        const uint8_t *init = (const uint8_t *)(img->base + ph[i].p_vaddr - lo);
+        int mod = kl_tls_register(init, (size_t)ph[i].p_filesz, (size_t)ph[i].p_memsz);
+        if (mod < 0) { err("%s: cannot register PT_TLS (%zu bytes)", img->path,
+                           (size_t)ph[i].p_memsz); return -1; }
+        img->tls_module_plus1 = mod + 1;
+        break;
+    }
 
     // Order is independent — RELA, RELR and APS2 relocate disjoint slots — but
     // every relative table must run before kl_run_init: the .init_array pointers

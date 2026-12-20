@@ -23,6 +23,7 @@ KL_TARGET_ROW("openbrush", "openbrush", "openbrush.apk", "openbrush/assets", "op
 KL_TARGET_ROW("portal", "portal", "portal.apk", "portal/assets", "portal/lib/arm64-v8a", "liblauncher", "portal", "obb", KL_GUEST_SDL2)
 KL_TARGET_ROW("re4", "re4", "re4.apk", "re4/assets", "re4/lib/arm64-v8a", "libUE4", "re4", "Android/obb/com.Armature.VR4", KL_GUEST_UE4)
 KL_TARGET_ROW("redmatter2", "redmatter2", "redmatter2.apk", "redmatter2/assets", "redmatter2/lib/arm64-v8a", "libUE4", "redmatter2", "Android/obb/com.VerticalRobot.RedMatter2", KL_GUEST_UE4)
+KL_TARGET_ROW("sourcevr", "sourcevr", "sourcevr.apk", "sourcevr/assets", "sourcevr/lib/arm64-v8a", "liblauncher", "sourcevr", "obb", KL_GUEST_NATIVE)
 KL_TARGET_ROW("steamlink-vr", "steamlink-vr", "steamlink-vr.apk", "steamlink-vr/assets", "steamlink-vr/lib/arm64-v8a", "libvrlink_scene", "steamlink", "obb", KL_GUEST_STEAMLINK)
 KL_TARGET_ROW("superhot", "superhot", "superhot.apk", "superhot/assets", "superhot/lib/arm64-v8a", "libmain", "superhot", "obb", KL_GUEST_UNITY)
 KL_TARGET_ROW("vampire", "vampire", "vampire.apk", "vampire/assets", "vampire/lib/arm64-v8a", "libUE4", "vampire", "Android/obb/com.fasttravelgames.lollipop", KL_GUEST_UE4)

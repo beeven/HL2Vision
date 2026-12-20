@@ -1812,6 +1812,15 @@ static int kl_vsprintf(char *b, const char *fmt, void *gva) {
     if (kl_va_marshal(fmt, (kl_va *)gva, m, sizeof m, KL_VA_PRINTF) == (size_t)-1) return -1;
     return vsprintf(b, fmt, (va_list)m);
 }
+// Wide formatter: the guest hands an AAPCS64 va_list and a wchar_t format string;
+// Darwin's vswprintf takes its own char*-style va_list, so the same entry needs
+// the wide-format marshal (sourcevr's VR Options panel reads its %d rows through
+// this -- a direct forward printed the caller's stack garbage there).
+static int kl_vswprintf(wchar_t *b, size_t n, const wchar_t *fmt, void *gva) {
+    char m[512] __attribute__((aligned(16)));
+    if (kl_va_marshal_w(fmt, (kl_va *)gva, m, sizeof m, KL_VA_PRINTF) == (size_t)-1) return -1;
+    return vswprintf(b, n, fmt, (va_list)m);
+}
 
 // ---------- Android-only libc instrumentation ----------
 // bionic exports these as a pair of no-op hooks that Google's internal build
@@ -1933,6 +1942,33 @@ static int kl_poll_chk(void *fds, unsigned long nfds, int timeout, size_t fds_si
     if (nfds * sizeof(struct pollfd) > fds_size) die("__poll_chk overflow");
     return poll(fds, (nfds_t)nfds, timeout);
 }
+// Android's locale categories are glibc-numbered; Darwin's are not (LC_CTYPE 0
+// vs 2, LC_ALL 6 vs 0, ...). Forwarding the guest's number silently set the
+// wrong category. And bionic's "C" locale is UTF-8, while Darwin's rejects
+// non-ASCII wide characters: vswprintf returns -1 on a format like
+// "GRAPHICS %d/3 — APPLIED ON RESTART", so the VR Options page header showed
+// nothing. Map the categories and keep LC_CTYPE on UTF-8 when the guest asks
+// for the default ("") or C/POSIX locale.
+static char *kl_setlocale(int category, const char *locale) {
+    static const int cat[7] = {
+        LC_CTYPE, LC_NUMERIC, LC_TIME, LC_COLLATE, LC_MONETARY, LC_MESSAGES, LC_ALL
+    };
+    if (category < 0 || category > 6) { errno = EINVAL; return NULL; }
+    int dc = cat[category];
+    char *r;
+    if ((dc == LC_CTYPE || dc == LC_ALL) && locale &&
+        (locale[0] == 0 || !strcmp(locale, "C") || !strcmp(locale, "POSIX"))) {
+        // visionOS has no en_US.UTF-8 (setlocale -> NULL): probe the names.
+        static const char *names[] = { "en_US.UTF-8", "en_US.utf8", "C.UTF-8",
+                                       "UTF-8", "en_US", NULL };
+        r = NULL;
+        for (int i = 0; names[i] && !r; i++) {
+            r = setlocale(dc, names[i]);
+        }
+    } else
+        r = setlocale(dc, locale);
+    return r;
+}
 // bionic's `timezone` is a long VARIABLE (seconds west of UTC, standard
 // time). Darwin has only the BSD timezone() FUNCTION under that name, so the
 // variable is ours, filled once at load from the host's idea of standard
@@ -1963,6 +1999,7 @@ static void kl_android_log_write(int p, const char *t, const char *m) {
 // ---------- externs ----------
 #define X(n) extern int n(void);
 X(klv_printf) X(klv_fprintf) X(klv_sprintf) X(klv_snprintf) X(klv_asprintf)
+X(klv_swprintf) X(klv_swscanf)
 X(klv_dprintf) X(klv_syslog) X(klv_warnx) X(klv_android_log_print) X(klv_sscanf) X(klv_fscanf)
 X(klv_open) X(klv_fcntl) X(klv_ioctl) X(klv_strtold) X(klv_wcstold) X(klv_strtold_l)
 X(klv_roundl) X(klb_pthread_gettid_np) X(klb_faccessat)
@@ -2106,12 +2143,13 @@ static const kl_entry g_shim[] = {
     E("send", kl_send), E("recv", kl_recv),
     E("getsockname", kl_getsockname),
     E("strtold", klv_strtold), E("wcstold", klv_wcstold), E("strtold_l", klv_strtold_l),
-    E("swprintf", klb_swprintf), E("execl", klb_execl), E("system", klb_system),
+    E("swprintf", klv_swprintf), E("execl", klb_execl), E("system", klb_system),
     E("syscall", klb_syscall),
 
     // guest va_list consumers
     E("vfprintf", kl_vfprintf), E("vsnprintf", kl_vsnprintf), E("vasprintf", kl_vasprintf),
     E("vprintf", klb_vprintf), E("vsscanf", klb_vsscanf), E("vsprintf", kl_vsprintf),
+    E("vswprintf", kl_vswprintf), E("swscanf", klv_swscanf), E("setlocale", kl_setlocale),
 
     // Android-only libc instrumentation (no-ops in stock bionic)
     E("__google_potentially_blocking_region_begin", kl_blocking_region_begin),

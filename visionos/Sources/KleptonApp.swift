@@ -227,8 +227,69 @@ private final class KleptonBattery {
     }
 }
 
+@MainActor
+final class HL2Options: ObservableObject {
+    static let shared = HL2Options()
+    static let id = "hl2-options"
+    static let hint = "In game, press the right controller’s Menu button to open or close Options."
+    @Published var visible = false
+    @Published private(set) var presses = 0
+    func requestToggle() {
+        presses &+= 1
+        NSLog("[hl2] right Menu #%d: %@ Options", presses, visible ? "close" : "open")
+    }
+}
+
+private struct HL2OptionsView: View {
+    @Environment(\.dismissWindow) private var dismissWindow
+    @AppStorage("klepton.hl2.options.tab") private var tab = "Sense"
+
+    var body: some View {
+        VStack(spacing: 16) {
+            HStack {
+                Text("Options").font(.largeTitle.bold())
+                Spacer()
+                Button { dismissWindow(id: HL2Options.id) } label: {
+                    Image(systemName: "xmark")
+                }.buttonBorderShape(.circle).accessibilityLabel("Close Options")
+            }
+            Picker("Options", selection: $tab) {
+                ForEach(["Sense", "OpenXR", "Matting"], id: \.self) { Text($0) }
+            }.pickerStyle(.segmented)
+            ScrollView {
+                if tab == "Matting" { ChromaView() }
+                else { TuningView(page: tab == "Sense" ? .sense : .openXR) }
+            }.id(tab).tint(.orange)
+            Text(HL2Options.hint).font(.callout).foregroundStyle(.secondary)
+        }
+        .padding(28)
+        .onAppear {
+            HL2Options.shared.visible = true
+            NSLog("[hl2] Options appeared")
+        }
+        .onDisappear {
+            HL2Options.shared.visible = false
+            NSLog("[hl2] Options disappeared")
+        }
+    }
+}
+
+// The supplied artwork is a single atlas. Only display the three cover interiors.
+private enum HL2Artwork {
+    static let covers: [UIImage] = {
+        guard let atlas = UIImage(named: "HL2Artwork")?.cgImage else { return [] }
+        return [126, 424, 722].compactMap { x in
+            atlas.cropping(to: CGRect(x: x, y: 239, width: 271, height: 271))
+                .map { UIImage(cgImage: $0) }
+        }
+    }()
+}
+
 @main
 struct KleptonApp: App {
+    @Environment(\.openWindow) private var openOptions
+    @Environment(\.dismissWindow) private var dismissOptions
+    @ObservedObject private var options = HL2Options.shared
     @Environment(\.scenePhase) private var scenePhase
     /// Observed so the Matting panel's hand-matting toggle re-evaluates the
     /// immersive scene's `.upperLimbVisibility` live. The object is the shared
@@ -240,8 +301,9 @@ struct KleptonApp: App {
     }
 
     var body: some Scene {
-        WindowGroup { BootView() }
-            .defaultSize(width: 1280, height: 800)
+        WindowGroup(id: "launcher") { BootView() }
+            .defaultSize(width: klTargetName() == "hl2" ? 960 : 1280,
+                         height: klTargetName() == "hl2" ? 720 : 800)
             // On the app's phase, not this window's: closing the boot window
             // while the immersive space is up is not backgrounding, and must
             // not be treated as it. The log line above every decision is what
@@ -257,6 +319,17 @@ struct KleptonApp: App {
         WindowGroup(id: "kbentry") { KeyboardEntryView() }
             .defaultSize(width: 560, height: 240)
             .windowResizability(.contentSize)
+
+        WindowGroup(id: HL2Options.id, for: String.self) { _ in
+            HL2OptionsView()
+        }
+        .defaultSize(width: 580, height: 760)
+        .defaultWindowPlacement { _, context in
+            if let launcher = context.windows.first(where: { $0.id == "launcher" }) {
+                return WindowPlacement(.trailing(launcher))
+            }
+            return WindowPlacement()
+        }
 
         ImmersiveSpace(id: Immersive.id) {
             CompositorLayer(configuration: KleptonStageConfiguration()) { layerRenderer in
@@ -287,6 +360,11 @@ struct KleptonApp: App {
         // without a relaunch — which is the whole reason these live in a window
         // that stays open beside the space.
         .upperLimbVisibility(chroma.upperLimbVisibility)
+        // Keep the receiver alive even after the user closes BootView.
+        .onChange(of: options.presses) { _, _ in
+            if options.visible { dismissOptions(id: HL2Options.id) }
+            else { openOptions(id: HL2Options.id, value: "shared") }
+        }
     }
 }
 
@@ -383,6 +461,16 @@ struct BootView: View {
     // the fallback is inert (no such bookmark) for the runtime-debugging targets.
     @ObservedObject private var files = klActiveFiles() ?? LauncherFiles(bookmarkKey: "none", expected: "")
     private var isLauncher: Bool { klIsLauncher() }
+    // hl2 (HL2Quest) carries three games in one content tree: hl2, episodic
+    // (Episode One) and ep2 (Episode Two). The Quest Java launcher has tabs for
+    // them; under Klepton the guest boots straight from -game, so the choice
+    // lives here and rides KL_HL2_GAME (read by kl_sdl2.c).
+    private var isHL2: Bool { klTargetName() == "hl2" }
+    private let hl2Games: [(id: String, title: String)] = [
+        ("hl2", "Half-Life 2"), ("episodic", "Episode One"), ("ep2", "Episode Two")
+    ]
+    @State private var hl2Game: String = ProcessInfo.processInfo.environment["KL_HL2_GAME"]
+        ?? (UserDefaults.standard.string(forKey: "klepton.hl2.game") ?? "hl2")
     // The microphone dial only appears where voice is actually used: Steam Link's
     // stream and the Xash titles that name a local server. Every other build hides it.
     private var showMic: Bool {
@@ -466,7 +554,97 @@ struct BootView: View {
         kl_mono_key(0, code)
     }
 
-    private var bootReport: some View {
+    @State private var showFiles = false
+    @State private var showLog = false
+    @Environment(\.dismissWindow) private var dismissOptions
+    @Environment(\.dismissWindow) private var dismissLauncher
+    @ObservedObject private var options = HL2Options.shared
+
+    private var hl2Launcher: some View {
+        VStack(spacing: 22) {
+            ZStack {
+                Text("Half Life 2 Vision").font(.system(size: 42, weight: .bold))
+                HStack {
+                    Spacer()
+                    Button {
+                        if options.visible { dismissOptions(id: HL2Options.id) }
+                        else { openWindow(id: HL2Options.id, value: "shared") }
+                    } label: {
+                        Image(systemName: "ellipsis").foregroundStyle(options.visible ? Color.orange : .white)
+                    }.accessibilityLabel("Options")
+                }.buttonBorderShape(.circle)
+            }
+            HStack(spacing: 22) {
+                ForEach(hl2Games.indices, id: \.self) { i in
+                    let game = hl2Games[i]
+                    // The button is the cover alone, not cover + title: the gaze
+                    // hover effect outlines its label's content shape, and with
+                    // the title inside the label the outline came out as an
+                    // ellipse around the whole stack instead of the cover's own
+                    // rounded rectangle (see contentShape in cover()).
+                    VStack(spacing: 12) {
+                        Button { hl2Game = game.id } label: {
+                            cover(i, selected: hl2Game == game.id)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(game.title)
+                        .accessibilityAddTraits(hl2Game == game.id ? .isSelected : [])
+                        Text(["HL2", "Ep1", "Ep2"][i]).font(.title2.bold())
+                    }
+                }
+            }.disabled(running || finished)
+            if isLauncher && !files.canLaunch {
+                Button("Choose game folder…") { showFiles = true }
+            }
+            Button {
+                if isLauncher, !klLauncherApply() { return }
+                UserDefaults.standard.set(hl2Game, forKey: "klepton.hl2.game")
+                boot()
+            } label: {
+                Label(running ? "Launching…" : finished ? (succeeded ? "Running" : "Failed") : "Launch",
+                      systemImage: "play.fill").font(.title.bold()).frame(width: 310, height: 54)
+            }
+            .buttonStyle(.borderedProminent).tint(.orange)
+            .disabled(running || finished || (isLauncher && !files.canLaunch))
+            Text(HL2Options.hint).foregroundStyle(.secondary)
+            Text("Powered by HL2Quest and Klepton.")
+                .font(.footnote).foregroundStyle(.tertiary)
+            if running || finished || status != "idle" {
+                Button { showLog = true } label: {
+                    Label(status, systemImage: "doc.text").lineLimit(1)
+                }.popover(isPresented: $showLog) {
+                    VStack {
+                        ScrollView { Text(log).font(.caption.monospaced()).textSelection(.enabled) }
+                        ShareLink(item: log)
+                    }.padding().frame(width: 700, height: 480)
+                }
+            }
+        }.frame(maxWidth: 900).padding(32)
+    }
+
+    private func cover(_ index: Int, selected: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 38, style: .continuous)
+        return Group {
+            if HL2Artwork.covers.indices.contains(index) {
+                Image(uiImage: HL2Artwork.covers[index]).resizable()
+            } else {
+                shape.fill(.orange.gradient).overlay(Text("λ").font(.system(size: 80)))
+            }
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(shape)
+        // The gaze highlight follows this shape: the cover's rounded rectangle,
+        // so the outline sits exactly on the artwork's corners (was an ellipse).
+        // Both modifiers belong INSIDE the Button's label and together: the
+        // contentShape alone left the system's own default (round) outline.
+        .contentShape(.hoverEffect, shape)
+        .hoverEffect()
+        .overlay(shape.strokeBorder(selected ? Color.orange : .white.opacity(0.25),
+                                    lineWidth: selected ? 4 : 1))
+        .shadow(color: selected ? .orange.opacity(0.55) : .clear, radius: 12)
+    }
+
+    private var legacyReport: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 if let title = klLauncherTitle() {
@@ -548,6 +726,12 @@ struct BootView: View {
             }
         }
         .padding(24)
+    }
+
+    private var bootReport: some View {
+        Group {
+            if isHL2 { hl2Launcher } else { legacyReport }
+        }
         // The system-keyboard bridge for immersive text entry — hidden, and it
         // must stay in the hierarchy: dismissing the field is what tells the
         // system to put the keyboard away. Characters, not key events (SwiftUI
@@ -584,7 +768,9 @@ struct BootView: View {
             // KL_AUTOBOOT=1 for scripted launches — because it must let the player
             // choose the game folder, set options, and press "Boot" first.
             // Only the runtime-debugging targets honour KL_AUTOBOOT (default on).
-            if !isLauncher, klEnvOn("KL_AUTOBOOT", default: true) {
+            // hl2 shows the built-in game picker, so it must not jump straight
+            // into the last game before a choice can be made.
+            if !isLauncher, klEnvOn("KL_AUTOBOOT", default: !isHL2) {
                 boot()
             }
         }
@@ -599,6 +785,7 @@ struct BootView: View {
         // next thing to do with a finished run is press Boot again.
         guard !running, !finished else { return }
         running = true; log = ""
+        let chosenGame = hl2Game
 
         // Off the main thread: the guest blocks — Unity's Baselib waits on
         // futexes, IL2CPP's GC suspends the world — and a blocked main thread
@@ -630,6 +817,11 @@ struct BootView: View {
                 }
                 return
             }
+
+            // kl_app_configure applies klepton-env.txt (with overwrite), so the
+            // picker's game has to win AFTER it and BEFORE kl_app_boot starts
+            // the SDL entry (which reads KL_HL2_GAME).
+            if isHL2, !chosenGame.isEmpty { setenv("KL_HL2_GAME", chosenGame, 1) }
 
             // The target is resolved now, so the immersion default (which depends
             // on it — the native VR kind opens .full) is finally knowable. Publish
@@ -736,6 +928,18 @@ struct BootView: View {
                     Task {
                         let r = await openImmersiveSpace(id: Immersive.id)
                         NSLog("[cp] openImmersiveSpace -> \(r)")
+                        if case .opened = r {
+                            // The game is up — give it two seconds to draw before
+                            // the launcher (and the Options window, if it was
+                            // left open) drops away, so the first frame lands on
+                            // a clean view instead of a panel-closing animation.
+                            // Closing a window is not backgrounding — see the
+                            // scene-phase note on the app — the immersive space
+                            // keeps the app alive.
+                            try? await Task.sleep(for: .seconds(2))
+                            dismissLauncher(id: "launcher")
+                            if options.visible { dismissOptions(id: HL2Options.id) }
+                        }
                     }
                 }
             }

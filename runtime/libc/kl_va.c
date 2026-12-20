@@ -118,3 +118,19 @@ size_t kl_va_marshal(const char *fmt, kl_va *src, void *dstv, size_t cap, int mo
     }
     return overflow ? (size_t)-1 : off;
 }
+
+// Wide-format counterpart used by vswprintf/swprintf shims. Conversion specs are
+// pure ASCII, so filtering the wide format down to its ASCII bytes leaves every
+// spec intact (non-ASCII literal text is dropped, which cannot change argument
+// consumption) and lets the narrow marshaler do the work.
+size_t kl_va_marshal_w(const wchar_t *fmt, kl_va *src, void *dst, size_t cap, int mode) {
+    char narrow[1024];
+    size_t n = 0;
+    for (const wchar_t *p = fmt; *p; p++) {
+        if ((unsigned long)*p >= 0x80) continue;
+        if (n + 1 >= sizeof narrow) return (size_t)-1;
+        narrow[n++] = (char)*p;
+    }
+    narrow[n] = 0;
+    return kl_va_marshal(narrow, src, dst, cap, mode);
+}
