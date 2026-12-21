@@ -240,6 +240,8 @@ SWIFT = ["KleptonApp.swift", "KleptonCompositor.swift", "KleptonControllers.swif
          "KleptonAudio.swift", "KleptonShell.swift", "KleptonTuning.swift",
          "KleptonChroma.swift", "KleptonMic.swift",
          "KleptonLauncher.swift", "KleptonHL1.swift"]
+if KLT["name"] == "hl2":
+    SWIFT.append("KleptonSteam.swift")
 swift = [{"name": s, "ref": oid(f"FS{i}"), "bld": oid(f"BS{i}")} for i, s in enumerate(SWIFT)]
 
 swift_buildfiles = "\n".join(
@@ -378,6 +380,24 @@ COMMON = f"""
 				XROS_DEPLOYMENT_TARGET = 26.0;
 """
 
+steam = KLT["name"] == "hl2"
+steam_refs = """
+        AA0000000000000000000001 = {isa = XCLocalSwiftPackageReference; relativePath = SteamSupport; };
+        AA0000000000000000000002 = {isa = XCSwiftPackageProductDependency; package = AA0000000000000000000001; productName = SteamLauncherKit; };
+        AA0000000000000000000003 = {isa = PBXBuildFile; productRef = AA0000000000000000000002; };
+""" if steam else ""
+if steam:
+    from hl2_campaigns import stage
+    stage(HERE)
+    from hl2_extras import stage as stage_extras
+    stage_extras(HERE)
+    steam_refs += """
+        AA0000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder; path = build/HL2Campaigns; sourceTree = "<group>"; };
+        AA0000000000000000000005 = {isa = PBXBuildFile; fileRef = AA0000000000000000000004; };
+        AA0000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = folder; path = build/HL2Extras; sourceTree = "<group>"; };
+        AA0000000000000000000007 = {isa = PBXBuildFile; fileRef = AA0000000000000000000006; };
+"""
+
 PBX = f"""// !$*UTF8*$!
 {{
 	archiveVersion = 1;
@@ -386,7 +406,7 @@ PBX = f"""// !$*UTF8*$!
 	objects = {{
 
 /* Begin PBXBuildFile section */
-{swift_buildfiles}
+{steam_refs}{swift_buildfiles}
 		{B_C} /* kl_app.c in Sources */ = {{isa = PBXBuildFile; fileRef = {F_C}; }};
 		{B_ASSETS} /* Assets.xcassets in Resources */ = {{isa = PBXBuildFile; fileRef = {F_ASSETS}; }};
 		{B_RT_LNK} /* Klepton.xcframework in Frameworks */ = {{isa = PBXBuildFile; fileRef = {F_RT}; }};
@@ -410,6 +430,7 @@ PBX = f"""// !$*UTF8*$!
 			buildActionMask = 2147483647;
 			files = (
 				{B_RT_LNK},
+                {"AA0000000000000000000003," if steam else ""}
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};
@@ -437,6 +458,8 @@ PBX = f"""// !$*UTF8*$!
 				{G_FW},
 				{G_PROD},
 				{F_ASSETS},
+                {"AA0000000000000000000004," if steam else ""}
+                {"AA0000000000000000000006," if steam else ""}
 			);
 			sourceTree = "<group>";
 		}};
@@ -473,6 +496,7 @@ PBX = f"""// !$*UTF8*$!
 /* Begin PBXNativeTarget section */
 		{TARGET} /* {NAME} */ = {{
 			isa = PBXNativeTarget;
+            {"packageProductDependencies = (AA0000000000000000000002,);" if steam else ""}
 			buildConfigurationList = {CL_TGT};
 			buildPhases = (
 				{BP_SRC},
@@ -492,6 +516,7 @@ PBX = f"""// !$*UTF8*$!
 /* Begin PBXProject section */
 		{PROJ} = {{
 			isa = PBXProject;
+            {"packageReferences = (AA0000000000000000000001,);" if steam else ""}
 			attributes = {{
 				BuildIndependentTargetsInParallel = 1;
 				LastSwiftUpdateCheck = 1600;
@@ -521,6 +546,8 @@ PBX = f"""// !$*UTF8*$!
 			buildActionMask = 2147483647;
 			files = (
 				{B_ASSETS},
+                {"AA0000000000000000000005," if steam else ""}
+                {"AA0000000000000000000007," if steam else ""}
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};

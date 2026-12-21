@@ -1,3 +1,6 @@
+#if canImport(SteamLauncherKit)
+import SteamLauncherKit
+#endif
 import SwiftUI
 import Foundation
 import CompositorServices
@@ -98,7 +101,7 @@ enum Immersive {
     }
 }
 
-/// What backgrounding means for this process: the end of it.
+/// The guest exits on background. The HL2 launcher can service system downloads before boot.
 ///
 /// ALVR's shape, and for the same reason. Everything the guest is holding when
 /// the app goes away is either unresumable or expensive to re-establish — the
@@ -112,7 +115,7 @@ enum Immersive {
 /// `KL_EXIT_ON_BACKGROUND=0` keeps the old behaviour, which is what a debugging
 /// session wants when the headset comes off with a capture still open.
 enum Lifecycle {
-    static func scenePhaseChanged(to phase: ScenePhase) {
+    @MainActor static func scenePhaseChanged(to phase: ScenePhase) {
         NSLog("[app] scene phase -> \(phase)")
         // The crown press delivers .inactive at once but .background only when
         // the system gets round to it (measured ~30 s). The music belongs to
@@ -137,6 +140,14 @@ enum Lifecycle {
         // the state that would let us skip it is precisely the state this
         // platform lies about.
         if phase == .active { kl_audio_resume() }
+        #if canImport(SteamLauncherKit)
+        // A system download wake must not exit before the delegate stores files.
+        // Once guest initialization starts, retain the original exit policy.
+        if !BootState.hl2.running && !BootState.hl2.finished && !BootState.hl2.openedSpace {
+            HL2Steam.shared.sceneChanged(phase)
+            return
+        }
+        #endif
         guard phase == .background else { return }
         guard klEnvOn("KL_EXIT_ON_BACKGROUND", default: true) else {
             NSLog("[app] backgrounded; KL_EXIT_ON_BACKGROUND=0, staying alive")
@@ -233,6 +244,7 @@ final class HL2Options: ObservableObject {
     static let id = "hl2-options"
     static let hint = "In game, press the right controller’s Menu button to open or close Options."
     @Published var visible = false
+    @Published var attached = false
     @Published private(set) var presses = 0
     func requestToggle() {
         presses &+= 1
@@ -241,6 +253,9 @@ final class HL2Options: ObservableObject {
 }
 
 private struct HL2OptionsView: View {
+    var attached = false
+    @ObservedObject private var options = HL2Options.shared
+    @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
     @AppStorage("klepton.hl2.options.tab") private var tab = "Sense"
 
@@ -249,7 +264,19 @@ private struct HL2OptionsView: View {
             HStack {
                 Text("Options").font(.largeTitle.bold())
                 Spacer()
-                Button { dismissWindow(id: HL2Options.id) } label: {
+                if attached {
+                    Button {
+                        options.attached = false
+                        openWindow(id: HL2Options.id)
+                    } label: { Image(systemName: "arrow.up.right.square") }
+                        .buttonBorderShape(.circle).accessibilityLabel("Open separately")
+                } else {
+                    LauncherReturnButton()
+                }
+                Button {
+                    if attached { options.attached = false }
+                    else { dismissWindow(id: HL2Options.id) }
+                } label: {
                     Image(systemName: "xmark")
                 }.buttonBorderShape(.circle).accessibilityLabel("Close Options")
             }
@@ -264,11 +291,14 @@ private struct HL2OptionsView: View {
         }
         .padding(28)
         .onAppear {
-            HL2Options.shared.visible = true
+            guard !attached else { return }
+            options.attached = false
+            options.visible = true
             NSLog("[hl2] Options appeared")
         }
         .onDisappear {
-            HL2Options.shared.visible = false
+            guard !attached else { return }
+            options.visible = false
             NSLog("[hl2] Options disappeared")
         }
     }
@@ -287,7 +317,10 @@ private enum HL2Artwork {
 
 @main
 struct KleptonApp: App {
-    @Environment(\.openWindow) private var openOptions
+    #if canImport(SteamLauncherKit)
+    @UIApplicationDelegateAdaptor(SteamTransferDelegate.self) private var steamDelegate
+    #endif
+    @Environment(\.openWindow) private var openScene
     @Environment(\.dismissWindow) private var dismissOptions
     @ObservedObject private var options = HL2Options.shared
     @Environment(\.scenePhase) private var scenePhase
@@ -300,8 +333,17 @@ struct KleptonApp: App {
         KleptonBattery.shared.start()
     }
 
-    var body: some Scene {
+    private var launcherScene: some Scene {
+        #if canImport(SteamLauncherKit)
+        Window("Half Life 2 Vision", id: "launcher") { BootView() }
+            .defaultLaunchBehavior(.presented)
+        #else
         WindowGroup(id: "launcher") { BootView() }
+        #endif
+    }
+
+    var body: some Scene {
+        launcherScene
             .defaultSize(width: klTargetName() == "hl2" ? 960 : 1280,
                          height: klTargetName() == "hl2" ? 720 : 800)
             // On the app's phase, not this window's: closing the boot window
@@ -317,12 +359,16 @@ struct KleptonApp: App {
         // which is the whole point — the hidden field is anchored to a 2D window
         // off to the side of an immersive guest, so its keyboard is never in view.
         WindowGroup(id: "kbentry") { KeyboardEntryView() }
+            .defaultLaunchBehavior(klTargetName() == "hl2" ? .suppressed : .automatic)
+            .restorationBehavior(klTargetName() == "hl2" ? .disabled : .automatic)
             .defaultSize(width: 560, height: 240)
             .windowResizability(.contentSize)
 
-        WindowGroup(id: HL2Options.id, for: String.self) { _ in
+        Window("Options", id: HL2Options.id) {
             HL2OptionsView()
         }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
         .defaultSize(width: 580, height: 760)
         .defaultWindowPlacement { _, context in
             if let launcher = context.windows.first(where: { $0.id == "launcher" }) {
@@ -362,8 +408,9 @@ struct KleptonApp: App {
         .upperLimbVisibility(chroma.upperLimbVisibility)
         // Keep the receiver alive even after the user closes BootView.
         .onChange(of: options.presses) { _, _ in
-            if options.visible { dismissOptions(id: HL2Options.id) }
-            else { openOptions(id: HL2Options.id, value: "shared") }
+            if options.attached { options.attached = false }
+            else if options.visible { dismissOptions(id: HL2Options.id) }
+            else { openScene(id: HL2Options.id) }
         }
     }
 }
@@ -432,13 +479,36 @@ struct KeyboardEntryView: View {
     }
 }
 
+// HL2 boots only once per process. Closing the launcher must not reset its
+// boot guard or discard an in-flight initialization result.
+@Observable
+private final class BootState {
+    @MainActor static let hl2 = BootState()
+    var log = ""
+    var status = "idle"
+    var running = false
+    var finished = false
+    var succeeded = false
+    var openedSpace = false
+    var launcherVisible = false
+}
+
+struct LauncherReturnButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        if !BootState.hl2.launcherVisible {
+            Button {
+                openWindow(id: "launcher")
+            } label: {
+                Label("Launcher", systemImage: "house.fill")
+            }.buttonBorderShape(.capsule)
+        }
+    }
+}
+
 struct BootView: View {
-    @State private var log = ""
-    @State private var status = "idle"
-    @State private var running = false
-    @State private var finished = false
-    @State private var succeeded = false
-    @State private var openedSpace = false
+    @State private var bootState = klTargetName() == "hl2" ? BootState.hl2 : BootState()
     // The flat guest's picture, and the handoff that ends it. Polled rather
     // than pushed: both are C state written by a guest thread, and a callback
     // out of one into SwiftUI would be a main-actor hop from a thread that is
@@ -480,6 +550,11 @@ struct BootView: View {
     var body: some View {
         Group {
             if showShell { ShellWindow() } else { bootReport }
+        }
+        .onAppear { bootState.launcherVisible = true }
+        .onDisappear {
+            bootState.launcherVisible = false
+            if isHL2 { options.attached = false }
         }
         .task { await watchPresentation() }
     }
@@ -535,8 +610,8 @@ struct BootView: View {
                 // just been handed the one thing the VR half cannot start
                 // without. openedSpace is shared with boot() so the two paths
                 // cannot both open it.
-                if !openedSpace {
-                    openedSpace = true
+                if !bootState.openedSpace {
+                    bootState.openedSpace = true
                     let r = await openImmersiveSpace(id: Immersive.id)
                     NSLog("[cp] openImmersiveSpace (after handoff) -> \(r)")
                 }
@@ -560,70 +635,207 @@ struct BootView: View {
     @Environment(\.dismissWindow) private var dismissLauncher
     @ObservedObject private var options = HL2Options.shared
 
+    #if canImport(SteamLauncherKit)
+    @ObservedObject private var steam = HL2Steam.shared
+    @State private var showSteam = false
+
+    private func steamCard(_ i: Int) -> some View {
+        let game = hl2Games[i]
+        let ready = steam.ready(game.id)
+        let active = steam.active == game.id
+        let download = steam.canDownload(game.id)
+        return VStack(spacing: 8) {
+            Button {
+                if ready { hl2Game = game.id }
+                else if active { steam.pause() }
+                else if download { steam.download(game.id) }
+                else { showSteam = true }
+            } label: {
+                cover(i, selected: ready && hl2Game == game.id)
+                    .saturation(ready ? 1 : 0).brightness(ready ? 0 : -0.22)
+                    .overlay {
+                        if active {
+                            VStack(spacing: 8) {
+                                Text(steam.fraction, format: .percent.precision(.fractionLength(1)))
+                                    .font(.largeTitle.bold())
+                                ProgressView(value: min(1, steam.fraction)).tint(.orange)
+                                Text(String(format: "%.1f MB/s", steam.speed)).font(.headline)
+                                Image(systemName: "pause.fill")
+                            }.monospacedDigit().padding().frame(width: 210)
+                                .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 24))
+                        } else if download {
+                            Image(systemName: "arrow.down.to.line").font(.largeTitle.bold())
+                                .frame(width: 84, height: 84).background(.orange.gradient, in: Circle())
+                        } else if steam.checking {
+                            ProgressView()
+                        }
+                    }
+                    // The cover's hover shape must come after the download badge
+                    // overlay: otherwise hovering the circular badge outlines a
+                    // circle instead of the cover's rounded rectangle.
+                    .contentShape(.hoverEffect, Self.coverShape)
+                    .hoverEffect()
+            }
+            .buttonStyle(.plain)
+            .disabled(steam.checking || (!active && steam.active != nil))
+            .accessibilityLabel(game.title + ", " + steam.label(game.id))
+            .accessibilityHint(active ? "Pause download" : download ? "Download" : ready ? "Select" : "Open Steam")
+            .accessibilityAddTraits(ready && hl2Game == game.id ? .isSelected : [])
+            Text(["HL2", "Ep1", "Ep2"][i]).font(.title2.bold())
+            Text(steam.label(game.id)).font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func selectInstalled() {
+        if !steam.ready(hl2Game), let first = hl2Games.first(where: { steam.ready($0.id) }) {
+            hl2Game = first.id
+        }
+    }
+    #endif
+
+    private var launchBlocked: Bool {
+        #if canImport(SteamLauncherKit)
+        if steam.active != nil || !steam.campaignError.isEmpty || !steam.ready(hl2Game) { return true }
+        #endif
+        return bootState.running || bootState.finished || (isLauncher && !files.canLaunch)
+    }
+
     private var hl2Launcher: some View {
         VStack(spacing: 22) {
             ZStack {
                 Text("Half Life 2 Vision").font(.system(size: 42, weight: .bold))
                 HStack {
+                    #if canImport(SteamLauncherKit)
+                    Button {
+                        showSteam.toggle()
+                    } label: {
+                        HStack {
+                            SteamMark().frame(width: 26, height: 26)
+                            Text(steam.account.isEmpty ? "Sign in" : steam.account).lineLimit(1)
+                        }.frame(maxWidth: 150)
+                    }
+                    .buttonBorderShape(.capsule).accessibilityLabel("Steam " + steam.account)
+                    #endif
                     Spacer()
                     Button {
                         if options.visible { dismissOptions(id: HL2Options.id) }
-                        else { openWindow(id: HL2Options.id, value: "shared") }
+                        options.attached.toggle()
                     } label: {
-                        Image(systemName: "ellipsis").foregroundStyle(options.visible ? Color.orange : .white)
+                        Image(systemName: "ellipsis").foregroundStyle(options.attached || options.visible ? Color.orange : .white)
                     }.accessibilityLabel("Options")
                 }.buttonBorderShape(.circle)
             }
             HStack(spacing: 22) {
                 ForEach(hl2Games.indices, id: \.self) { i in
+                    #if canImport(SteamLauncherKit)
+                    steamCard(i)
+                    #else
                     let game = hl2Games[i]
                     // The button is the cover alone, not cover + title: the gaze
                     // hover effect outlines its label's content shape, and with
                     // the title inside the label the outline came out as an
                     // ellipse around the whole stack instead of the cover's own
-                    // rounded rectangle (see contentShape in cover()).
+                    // rounded rectangle (see coverShape).
                     VStack(spacing: 12) {
                         Button { hl2Game = game.id } label: {
                             cover(i, selected: hl2Game == game.id)
+                                .contentShape(.hoverEffect, Self.coverShape)
+                                .hoverEffect()
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(game.title)
                         .accessibilityAddTraits(hl2Game == game.id ? .isSelected : [])
                         Text(["HL2", "Ep1", "Ep2"][i]).font(.title2.bold())
                     }
+                    #endif
                 }
-            }.disabled(running || finished)
-            if isLauncher && !files.canLaunch {
-                Button("Choose game folder…") { showFiles = true }
+            }.disabled(bootState.running || bootState.finished)
+            #if canImport(SteamLauncherKit)
+            if !steam.campaignError.isEmpty {
+                Button(steam.campaignError + " Retry") {
+                    Task { await steam.scan(files.overrideRoot ?? HL2Content.root) }
+                }.font(.footnote)
+            } else if !steam.error.isEmpty {
+                Text(steam.error).font(.footnote).foregroundStyle(.orange).lineLimit(2)
+            }
+            #endif
+            if isLauncher && (!files.canLaunch || files.overrideRoot != nil) {
+                Button("Game folder…") { showFiles = true }
+                    .popover(isPresented: $showFiles) {
+                        LauncherFilesSection(files: files).padding().frame(width: 620)
+                    }
             }
             Button {
                 if isLauncher, !klLauncherApply() { return }
                 UserDefaults.standard.set(hl2Game, forKey: "klepton.hl2.game")
                 boot()
             } label: {
-                Label(running ? "Launching…" : finished ? (succeeded ? "Running" : "Failed") : "Launch",
+                Label(bootState.running ? "Launching…" : bootState.finished ? (bootState.succeeded ? "Running" : "Failed") : "Launch",
                       systemImage: "play.fill").font(.title.bold()).frame(width: 310, height: 54)
             }
             .buttonStyle(.borderedProminent).tint(.orange)
-            .disabled(running || finished || (isLauncher && !files.canLaunch))
+            .disabled(launchBlocked)
+            #if canImport(SteamLauncherKit)
+            if steam.active != nil {
+                Text(steam.phase == "Preparing…" ? "Keep Vision Pro on while preparing the download."
+                     : "Downloads can continue in the background. Wear Vision Pro to finish installation.")
+                    .font(.callout).foregroundStyle(.secondary)
+            } else {
+                Text(HL2Options.hint).foregroundStyle(.secondary)
+            }
+            #else
             Text(HL2Options.hint).foregroundStyle(.secondary)
+            #endif
             Text("Powered by HL2Quest and Klepton.")
                 .font(.footnote).foregroundStyle(.tertiary)
-            if running || finished || status != "idle" {
+            if bootState.running || bootState.finished || bootState.status != "idle" {
                 Button { showLog = true } label: {
-                    Label(status, systemImage: "doc.text").lineLimit(1)
+                    Label(bootState.status, systemImage: "doc.text").lineLimit(1)
                 }.popover(isPresented: $showLog) {
                     VStack {
-                        ScrollView { Text(log).font(.caption.monospaced()).textSelection(.enabled) }
-                        ShareLink(item: log)
+                        ScrollView { Text(bootState.log).font(.caption.monospaced()).textSelection(.enabled) }
+                        ShareLink(item: bootState.log)
                     }.padding().frame(width: 700, height: 480)
                 }
             }
         }.frame(maxWidth: 900).padding(32)
+        #if canImport(SteamLauncherKit)
+        .ornament(visibility: showSteam ? .visible : .hidden,
+                  attachmentAnchor: .scene(.leading), contentAlignment: .trailing) {
+            if showSteam {
+                HL2SteamView { showSteam = false }
+                    .frame(width: 570, height: 720)
+                    .glassBackgroundEffect()
+                    .padding(.trailing, 12)
+            }
+        }
+        .ornament(visibility: options.attached ? .visible : .hidden,
+                  attachmentAnchor: .scene(.trailing), contentAlignment: .leading) {
+            if options.attached {
+                HL2OptionsView(attached: true)
+                    .frame(width: 580, height: 720)
+                    .glassBackgroundEffect()
+                    .padding(.leading, 12)
+            }
+        }
+        .task(id: files.overrideRoot) {
+            if !bootState.running && !bootState.finished {
+                steam.sceneChanged(UIApplication.shared.applicationState == .active ? .active : .inactive)
+            }
+            await steam.scan(files.overrideRoot ?? HL2Content.root)
+            selectInstalled()
+        }
+        .onChange(of: steam.installed) { _, _ in
+            if !steam.installed.isEmpty && files.overrideRoot == nil { files.staged = true }
+            selectInstalled()
+        }
+        #endif
     }
 
+    private static let coverShape = RoundedRectangle(cornerRadius: 38, style: .continuous)
+
     private func cover(_ index: Int, selected: Bool) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 38, style: .continuous)
+        let shape = Self.coverShape
         return Group {
             if HL2Artwork.covers.indices.contains(index) {
                 Image(uiImage: HL2Artwork.covers[index]).resizable()
@@ -633,12 +845,6 @@ struct BootView: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .clipShape(shape)
-        // The gaze highlight follows this shape: the cover's rounded rectangle,
-        // so the outline sits exactly on the artwork's corners (was an ellipse).
-        // Both modifiers belong INSIDE the Button's label and together: the
-        // contentShape alone left the system's own default (round) outline.
-        .contentShape(.hoverEffect, shape)
-        .hoverEffect()
         .overlay(shape.strokeBorder(selected ? Color.orange : .white.opacity(0.25),
                                     lineWidth: selected ? 4 : 1))
         .shadow(color: selected ? .orange.opacity(0.55) : .clear, radius: 12)
@@ -659,15 +865,15 @@ struct BootView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if finished {
-                    Label(succeeded ? "initJni completed" : status,
-                          systemImage: succeeded ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                        .foregroundStyle(succeeded ? .green : .red)
+                if bootState.finished {
+                    Label(bootState.succeeded ? "initJni completed" : bootState.status,
+                          systemImage: bootState.succeeded ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                        .foregroundStyle(bootState.succeeded ? .green : .red)
                 }
             }
 
             ScrollView {
-                Text(log.isEmpty ? "Press Boot to load the guest chain." : log)
+                Text(bootState.log.isEmpty ? "Press Boot to load the guest chain." : bootState.log)
                     .font(.system(.caption, design: .monospaced))
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -704,24 +910,24 @@ struct BootView: View {
             }
 
             HStack(spacing: 16) {
-                Button(running ? "Running…" : "Boot") {
+                Button(bootState.running ? "Running…" : "Boot") {
                     // A game build gathers its settings first: fold them into env
                     // (+ commandline.txt for hl1), and only boot if the chosen
                     // folder is ready.
                     if isLauncher, !klLauncherApply() { return }
                     boot()
                 }
-                .disabled(running || (isLauncher && !files.canLaunch))
-                if running { ProgressView() }
-                if finished, !log.isEmpty {
-                    ShareLink(item: log) { Label("Export log", systemImage: "square.and.arrow.up") }
+                .disabled(bootState.running || (isLauncher && !files.canLaunch))
+                if bootState.running { ProgressView() }
+                if bootState.finished, !bootState.log.isEmpty {
+                    ShareLink(item: bootState.log) { Label("Export log", systemImage: "square.and.arrow.up") }
                 }
                 Spacer()
                 // The game builds don't surface the runtime's internal staging errors
                 // ("missing staged assets …") — their file UI drives availability, so
                 // only the folder-picker's own status is meaningful there.
-                if !(isLauncher && status.hasPrefix("missing")) {
-                    Text(status).font(.footnote).foregroundStyle(.secondary)
+                if !(isLauncher && bootState.status.hasPrefix("missing")) {
+                    Text(bootState.status).font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
@@ -783,8 +989,8 @@ struct BootView: View {
         // numbers stop being comparable to the host's. Disabling the button
         // while running is not enough: the run *finishes*, and the obvious
         // next thing to do with a finished run is press Boot again.
-        guard !running, !finished else { return }
-        running = true; log = ""
+        guard !bootState.running, !bootState.finished else { return }
+        bootState.running = true; bootState.log = ""
         let chosenGame = hl2Game
 
         // Off the main thread: the guest blocks — Unity's Baselib waits on
@@ -802,17 +1008,17 @@ struct BootView: View {
                 // sitting in a SwiftUI label nobody was looking at.
                 NSLog("[app] configure failed: \(String(cString: kl_app_status()))")
                 DispatchQueue.main.async {
-                    status = String(cString: kl_app_status())
+                    bootState.status = String(cString: kl_app_status())
                     if isLauncher {
                         // A game build has its own file UI — don't scare the player
                         // with the developer staging instructions, and let them pick
                         // a folder and press Boot again (boot never ran, so retry is
                         // safe — that is why finished stays false here).
-                        log = "Choose your game folder below (or install it), then press Boot."
-                        running = false; finished = false; succeeded = false
+                        bootState.log = "Choose your game folder below (or install it), then press Boot."
+                        bootState.running = false; bootState.finished = false; bootState.succeeded = false
                     } else {
-                        log = "configure failed: \(status)\n\n" + stagingHelp
-                        running = false; finished = true; succeeded = false
+                        bootState.log = "configure failed: \(bootState.status)\n\n" + stagingHelp
+                        bootState.running = false; bootState.finished = true; bootState.succeeded = false
                     }
                 }
                 return
@@ -836,7 +1042,7 @@ struct BootView: View {
             // If this run dies, the next launch still shows how far it got.
             let poll = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
                 if let t = try? String(contentsOfFile: logPath, encoding: .utf8) {
-                    DispatchQueue.main.async { log = t }
+                    DispatchQueue.main.async { bootState.log = t }
                 }
             }
             RunLoop.current.add(poll, forMode: .common)
@@ -908,18 +1114,18 @@ struct BootView: View {
 
             let text = (try? String(contentsOfFile: logPath, encoding: .utf8)) ?? ""
             DispatchQueue.main.async {
-                log = text
-                status = String(cString: kl_app_status())
-                succeeded = (result == 0)
-                running = false; finished = true
+                bootState.log = text
+                bootState.status = String(cString: kl_app_status())
+                bootState.succeeded = (result == 0)
+                bootState.running = false; bootState.finished = true
                 // The space opens only after boot has succeeded, and from here
                 // rather than from .task, because the compositor's very first
                 // act is kl_app_lifecycle_begin() — which needs the UnityPlayer
                 // that kl_app_boot creates. Opening it in parallel with boot
                 // would be a race whose losing side reports "kl_app_boot must
                 // run first" and reads like a missing binding.
-                if result == 0, Immersive.wanted, !openedSpace {
-                    openedSpace = true
+                if result == 0, Immersive.wanted, !bootState.openedSpace {
+                    bootState.openedSpace = true
                     // The result is logged rather than discarded: `.error` and
                     // `.userCancelled` both leave the app alive with no
                     // compositor, which is indistinguishable in the log from a
