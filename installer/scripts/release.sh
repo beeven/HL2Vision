@@ -15,7 +15,8 @@ case "$(git remote get-url --push "$remote")" in
   *) echo "Expected $remote to point to $repo" >&2; exit 1 ;;
 esac
 gh repo view "$repo" --json nameWithOwner >/dev/null
-if [[ -n "$(git ls-remote --tags "$remote" "refs/tags/$tag")" ]]; then
+remote_tag=$(git ls-remote --tags "$remote" "refs/tags/$tag")
+if [[ -n "$remote_tag" ]]; then
   echo "$tag already exists. Bump CFBundleShortVersionString." >&2; exit 1
 fi
 [[ "$(uname -m)" == arm64 ]] || { echo "Build on an Apple silicon Mac." >&2; exit 1; }
@@ -44,7 +45,7 @@ $notes
 
 [安装说明与截图 / Setup guide and screenshots](https://github.com/$repo/blob/$tag/README.md)
 
-SHA-256 · `$(cut -d ' ' -f 1 HL2VisionInstaller.dmg.sha256)`
+SHA-256 · $(cut -d ' ' -f 1 HL2VisionInstaller.dmg.sha256)
 EOF
 git push "$remote" "$commit:refs/heads/main"
 gh release create "$tag" --repo "$repo" --target "$commit" --prerelease \
