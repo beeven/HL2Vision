@@ -241,7 +241,7 @@ SWIFT = ["KleptonApp.swift", "KleptonCompositor.swift", "KleptonControllers.swif
          "KleptonChroma.swift", "KleptonMic.swift",
          "KleptonLauncher.swift", "KleptonHL1.swift"]
 if KLT["name"] == "hl2":
-    SWIFT.append("KleptonSteam.swift")
+    SWIFT.extend(["KleptonSteam.swift", "KleptonQuest.swift"])
 swift = [{"name": s, "ref": oid(f"FS{i}"), "bld": oid(f"BS{i}")} for i, s in enumerate(SWIFT)]
 
 swift_buildfiles = "\n".join(
@@ -386,18 +386,6 @@ steam_refs = """
         AA0000000000000000000002 = {isa = XCSwiftPackageProductDependency; package = AA0000000000000000000001; productName = SteamLauncherKit; };
         AA0000000000000000000003 = {isa = PBXBuildFile; productRef = AA0000000000000000000002; };
 """ if steam else ""
-if steam:
-    from hl2_campaigns import stage
-    stage(HERE)
-    from hl2_extras import stage as stage_extras
-    stage_extras(HERE)
-    steam_refs += """
-        AA0000000000000000000004 = {isa = PBXFileReference; lastKnownFileType = folder; path = build/HL2Campaigns; sourceTree = "<group>"; };
-        AA0000000000000000000005 = {isa = PBXBuildFile; fileRef = AA0000000000000000000004; };
-        AA0000000000000000000006 = {isa = PBXFileReference; lastKnownFileType = folder; path = build/HL2Extras; sourceTree = "<group>"; };
-        AA0000000000000000000007 = {isa = PBXBuildFile; fileRef = AA0000000000000000000006; };
-"""
-
 PBX = f"""// !$*UTF8*$!
 {{
 	archiveVersion = 1;
@@ -458,8 +446,6 @@ PBX = f"""// !$*UTF8*$!
 				{G_FW},
 				{G_PROD},
 				{F_ASSETS},
-                {"AA0000000000000000000004," if steam else ""}
-                {"AA0000000000000000000006," if steam else ""}
 			);
 			sourceTree = "<group>";
 		}};
@@ -546,8 +532,6 @@ PBX = f"""// !$*UTF8*$!
 			buildActionMask = 2147483647;
 			files = (
 				{B_ASSETS},
-                {"AA0000000000000000000005," if steam else ""}
-                {"AA0000000000000000000007," if steam else ""}
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		}};

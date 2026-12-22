@@ -18,6 +18,6 @@ let package = Package(
                 .linkedLibrary("crypto", .when(platforms: [.linux])),
             ]
         ),
-        .target(name: "SteamLauncherKit", dependencies: ["CSteamSupport"], resources: [.copy("cells.json")]),
+        .target(name: "SteamLauncherKit", dependencies: ["CSteamSupport"], resources: [.copy("cells.json"), .copy("QuestIndex.deflate")]),
     ]
 )

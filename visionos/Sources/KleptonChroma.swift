@@ -104,7 +104,14 @@ final class KleptonChroma: ObservableObject {
     /// What the App reads to decide whether the system draws the user's hands
     /// over the guest. Published, so toggling it re-evaluates the scene rather
     /// than waiting for a relaunch.
-    var upperLimbVisibility: Visibility { settings.handMatting ? .automatic : .hidden }
+    ///
+    /// In `.full` immersion the guest owns the whole field of view, so the
+    /// system's matted hands are two real hands floating over a virtual world;
+    /// keep them hidden there whatever the toggle says. `.mixed` is the case
+    /// the toggle exists for — passthrough is the point of it there.
+    var upperLimbVisibility: Visibility {
+        settings.handMatting && !immersionFull ? .automatic : .hidden
+    }
 
     /// Whether the immersive space opens FULLY immersive (no passthrough). This
     /// lives here — on the object the scene already observes — rather than in a

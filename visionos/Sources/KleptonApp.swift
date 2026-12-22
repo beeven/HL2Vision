@@ -637,6 +637,7 @@ struct BootView: View {
 
     #if canImport(SteamLauncherKit)
     @ObservedObject private var steam = HL2Steam.shared
+    @ObservedObject private var quest = QuestTransfer.shared
     @State private var showSteam = false
 
     private func steamCard(_ i: Int) -> some View {
@@ -695,13 +696,14 @@ struct BootView: View {
 
     private var launchBlocked: Bool {
         #if canImport(SteamLauncherKit)
+        if files.overrideRoot == nil && !quest.installed { return true }
         if steam.active != nil || !steam.campaignError.isEmpty || !steam.ready(hl2Game) { return true }
         #endif
         return bootState.running || bootState.finished || (isLauncher && !files.canLaunch)
     }
 
     private var hl2Launcher: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 14) {
             ZStack {
                 Text("Half Life 2 Vision").font(.system(size: 42, weight: .bold))
                 HStack {
@@ -751,6 +753,9 @@ struct BootView: View {
                 }
             }.disabled(bootState.running || bootState.finished)
             #if canImport(SteamLauncherKit)
+            if files.overrideRoot == nil && !quest.installed {
+                QuestResourceRow(transfer: quest)
+            }
             if !steam.campaignError.isEmpty {
                 Button(steam.campaignError + " Retry") {
                     Task { await steam.scan(files.overrideRoot ?? HL2Content.root) }

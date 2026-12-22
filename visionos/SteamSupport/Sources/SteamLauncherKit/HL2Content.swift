@@ -58,7 +58,14 @@ public enum HL2Content {
             guard let data = try? Data(contentsOf: index),
                   let files = try? JSONDecoder().decode([String: UInt64].self, from: data),
                   !files.isEmpty else { return false }
-            return files.keys.allSatisfy { valid($0, for: part) }
+            // A missing or empty directory VPK cannot be supplied by the
+            // overlay. Do not compare mutable map, config or cache sizes.
+            return files.keys.allSatisfy { path in
+                guard valid(path, for: part) else { return false }
+                guard path.hasSuffix("_dir.vpk"), part.markers.contains(String(path.dropFirst(part.folder.count + 1))) else { return true }
+                let url = root.appendingPathComponent(path)
+                return ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0
+            }
         }
         // Legacy manually staged installs have no Steam manifest.
         func size(_ path: String) -> UInt64? {
@@ -104,7 +111,7 @@ public enum HL2Content {
         }
     }
 
-    // Mount the signed app's local overlay via Source's existing custom/*
+    // Mount the verified APK overlay via Source's existing custom/*
     // search path. Never touch Steam files, saves or unrelated custom mods.
     public static func provision(_ installed: Set<String>, root: URL, campaigns: URL) throws {
         let fm = FileManager.default

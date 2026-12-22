@@ -6,6 +6,10 @@ import UIKit
 final class SteamTransferDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
+        if identifier == QuestTransfer.identifier {
+            QuestTransfer.shared.wake(completionHandler)
+            return
+        }
         guard identifier == BackgroundChunkFetcher.identifier else { completionHandler(); return }
         BackgroundChunkFetcher.shared.handleEvents(completionHandler)
     }
@@ -63,6 +67,7 @@ final class HL2Steam: ObservableObject {
 
     func sceneChanged(_ phase: ScenePhase) {
         foreground = phase == .active
+        QuestTransfer.shared.sceneChanged(foreground)
         let fetcher = BackgroundChunkFetcher.shared
         fetcher.setBackground(!foreground)
         if foreground {
@@ -86,17 +91,28 @@ final class HL2Steam: ObservableObject {
         }
     }
 
+    private var needsQuestScan = false
+
+    func questInstalled() async {
+        guard source == HL2Content.root else { return }
+        // Steam may be committing a depot or scanning it on another executor.
+        // Defer any overlay writes until the current operation has finished.
+        needsQuestScan = true
+        if active == nil && !checking { await scan(source) }
+    }
+
     func scan(_ root: URL) async {
         scanID += 1
         let ticket = scanID
         checking = true
         source = root
-        let campaigns = Bundle.main.bundleURL.appendingPathComponent("HL2Campaigns")
-        let extras = Bundle.main.bundleURL.appendingPathComponent("HL2Extras")
+        needsQuestScan = false
+        let campaigns = QuestResources.resources.appendingPathComponent("HL2Campaigns")
+        let extras = QuestResources.resources.appendingPathComponent("HL2Extras")
         let (found, issue) = await Task.detached { () -> (Set<String>, String) in
             let found = HL2Content.scan(root)
             // A separately picked folder is user-managed and may be read-only.
-            if root == HL2Content.root {
+            if root == HL2Content.root && QuestResources.ready() {
                 do {
                     try HL2Content.provision(found, root: root, campaigns: campaigns)
                     // The VR overlay and resource bundles ride along with the
@@ -110,6 +126,10 @@ final class HL2Steam: ObservableObject {
             return (found, "")
         }.value
         guard ticket == scanID else { return }
+        if needsQuestScan {
+            await scan(root)
+            return
+        }
         campaignError = issue
         installed = found
         checking = false
@@ -287,6 +307,7 @@ final class HL2Steam: ObservableObject {
             error = "Saved Steam region is unavailable. Select a download region."
             return
         }
+        QuestTransfer.shared.start()
         pendingGame = game
         suspendedDuringTransfer = false
         downloadHost = ""
