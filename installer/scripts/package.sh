@@ -40,6 +40,7 @@ mkdir -p "$PAYLOAD"
 # the frameworks this app actually needs are copied by name below.
 rsync -a --exclude build --exclude Frameworks --exclude '*.xcodeproj' --exclude .build \
   --exclude __pycache__ --exclude .DS_Store \
+  --exclude xcuserdata --exclude .swiftpm --exclude "*.mobileprovision" --exclude "*.p12" --exclude "*.p8" \
   visionos/ "$PAYLOAD/visionos/"
 mkdir -p "$PAYLOAD/visionos/Frameworks" "$PAYLOAD/build"
 for f in hl2 ANGLE_libEGL.xcframework ANGLE_libGLESv2.xcframework MoltenVK.xcframework; do
@@ -80,6 +81,13 @@ ln -s /Applications "$DMG_DIR/Applications"
 rm -f "$DMG"
 hdiutil create -volname "Half-Life 2 Vision Installer" -srcfolder "$DMG_DIR" -ov -format UDZO "$DMG" >/dev/null
 
+if [ "${HL2_RELEASE:-0}" = "1" ]; then
+  codesign --force --timestamp --sign "$SIGN_ID" "$DMG"
+  codesign --verify --strict "$DMG"
+fi
+codesign --verify --deep --strict "$APP"
+hdiutil verify "$DMG" >/dev/null
+(cd "$OUT" && shasum -a 256 HL2VisionInstaller.dmg > HL2VisionInstaller.dmg.sha256)
 echo "app: $APP"
 echo "dmg: $DMG"
 du -sh "$APP" "$DMG"

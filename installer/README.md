@@ -1,8 +1,12 @@
 # Half-Life 2 Vision Installer
 
-A Glovebox-style Mac installer: the user downloads one Mac app, and it builds
-Half-Life 2 (Klepton, visionOS) on their own Mac and installs it onto their
-Apple Vision Pro. No prebuilt IPA, no TestFlight, no Steam required.
+[Download the Mac installer](https://github.com/beeven/Klepton/releases) · [中文安装说明](../README.md)
+
+Built on Klepton and HL2Quest, this installer builds and signs a visionOS app
+on your Mac for Half-Life 2, Episode One and Episode Two. On the headset,
+download games you own via Steam or supply your existing game files.
+
+![Setup with example account and device data](../docs/installer/setup.png)
 
 The Mac app carries:
 
@@ -21,12 +25,12 @@ and on first run copies them to `~/Library/Application Support/HL2VisionInstalle
    team, and a paired Vision Pro with Developer Mode on and a reachable DDI.
    Anything missing gets a one-click fix (open Xcode, download the visionOS
    platform, pair the headset, …).
-3. Choose the signing team and the headset, then **下一步：安装 →**.
+3. Choose the signing team and the headset, then **下一步**, then **开始构建并安装**.
 4. The installer generates the Xcode project (`gen_xcodeproj.py`), runs
    `xcodebuild` for the headset, installs the app with `devicectl`, and tries to
    launch it (a 25 s timeout; if the headset is not being worn, the app is
    still installed and can be opened from the Home View).
-5. Done screen: app name, bundle id, and where the app was built.
+5. Done screen: device, bundle ID and instructions for installing game data.
 
 Free (personal) signing teams work too: `KLEPTON_EVA=0` is set automatically
 (the extended-virtual-addressing entitlement is not available to them). Free
@@ -60,7 +64,7 @@ bash installer/scripts/package.sh          # ad-hoc signed, for local testing
 
 Requires the repo to already contain `build/Klepton.xcframework` (run `make xros`)
 and `visionos/Frameworks/{hl2,ANGLE_*,MoltenVK}`. The payload's version string is
-`<git short sha>-<timestamp>`, shown on the setup screen and in `--check`.
+`<git short sha>-<timestamp>`, shown in `--check`.
 
 `package.sh` env:
 
@@ -98,3 +102,23 @@ xcrun devicectl device process launch --device <headset id> --terminate-existing
 ```
 
 Logs: `~/Library/Application Support/HL2VisionInstaller/install.log`.
+
+## Publishing a preview
+
+GitHub Actions compiles the macOS installer on changes to this directory.
+The translated frameworks and Developer ID signing key stay on the release Mac.
+With the frameworks above, Xcode plus the visionOS SDK, Developer ID and
+authenticated GitHub CLI and Git access, bump the version in `App/Info.plist`,
+commit on main and run from the repository root:
+
+```sh
+bash installer/scripts/release.sh
+```
+
+The script signs the app and DMG, verifies them, rebuilds the visionOS project
+from a temporary copy of the bundled payload without a device or provisioning,
+and checks the SHA-256 file. It then pushes main to the `fork` remote
+(`beeven/Klepton`) and publishes a GitHub prerelease tagged
+`installer-v<version>` with the DMG and checksum. Set `HL2_NOTARY_PROFILE`
+to notarize the app before packaging. Otherwise the preview explicitly
+discloses that it is signed but not notarized.

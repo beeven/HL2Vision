@@ -5,15 +5,19 @@ struct RootView: View {
     @EnvironmentObject var model: InstallerModel
 
     var body: some View {
-        Group {
-            switch model.screen {
-            case .setup: SetupView()
-            case .install: InstallView()
-            case .done: DoneView()
-            }
+        HStack(spacing: 0) {
+            ChapterRail(screen: model.screen)
+            Group {
+                switch model.screen {
+                case .setup: SetupView()
+                case .install: InstallView()
+                case .done: DoneView()
+                }
+            }.frame(width: 650, height: 638)
         }
-        .frame(width: 860, height: 600)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color(red: 0.116, green: 0.125, blue: 0.14))
+        .tint(VisionStyle.orange)
+        .preferredColorScheme(.dark)
         .task { await model.begin() }
         .sheet(isPresented: $model.showPairingGuide) { PairingGuideSheet() }
         .sheet(isPresented: $model.showDevModeGuide) { DeveloperModeSheet() }
@@ -22,33 +26,13 @@ struct RootView: View {
 
 // MARK: - Shared pieces
 
-struct HeaderView: View {
-    var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.14))
-                Image(systemName: "eyeglasses")
-                    .font(.system(size: 25, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-            }
-            .frame(width: 52, height: 52)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Half-Life 2 Vision").font(.system(size: 24, weight: .bold))
-                Text("安装到 Apple Vision Pro").font(.system(size: 13)).foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-    }
-}
-
 struct CardBackground: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(14)
+            .padding(.horizontal, 16).padding(.vertical, 11)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .fill(Color.white.opacity(0.046))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -67,9 +51,9 @@ struct StateIcon: View {
         Group {
             switch state {
             case .ok:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color(red: 0.42, green: 0.84, blue: 0.63))
             case .missing:
-                Image(systemName: "circle.fill").foregroundStyle(.secondary.opacity(0.35))
+                Image(systemName: "exclamationmark.circle").foregroundStyle(VisionStyle.orange)
             case .warning:
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
             case .working:
@@ -130,11 +114,11 @@ struct SetupView: View {
             HeaderView()
 
             ScrollView {
-                VStack(spacing: 10) {
+                VStack(spacing: 8) {
                     CheckRow(
                         state: model.diskOK ? .ok : .missing,
                         title: "这台 Mac",
-                        detail: "Apple silicon · macOS \(ProcessInfo.processInfo.operatingSystemVersionString) · 可用空间 \(String(format: "%.0f", model.diskFreeGB)) GB"
+                        detail: "Apple silicon  ·  macOS \(macVersion)  ·  可用空间 \(Int(model.diskFreeGB)) GB" + (model.diskOK ? "" : "（至少需要 5 GB）")
                     )
                     CheckRow(
                         state: model.xcodeState,
@@ -164,28 +148,25 @@ struct SetupView: View {
         .padding(24)
     }
 
+    private var macVersion: String {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+    }
+
     private var footer: some View {
         HStack(spacing: 12) {
-            if model.isRefreshing {
-                ProgressView().controlSize(.small)
-                Text("正在检查…").font(.system(size: 12)).foregroundStyle(.secondary)
+            Button { Task { await model.refreshAll() } } label: {
+                Label("重新检查", systemImage: "arrow.clockwise")
             }
-            Button("重新检查") { Task { await model.refreshAll() } }
-                .disabled(model.isRefreshing || model.isInstalling)
+            .buttonStyle(.borderless)
+            .disabled(model.isRefreshing || model.isInstalling || model.isDownloadingPlatform)
+            if model.isRefreshing { ProgressView().controlSize(.small) }
             Spacer()
-            Button("下一步：安装 →") { model.screen = .install }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+            Button("下一步") { model.screen = .install }
+                .buttonStyle(InstallAction())
                 .disabled(!model.canContinue)
                 .keyboardShortcut(.defaultAction)
         }
-        .overlay(alignment: .bottomTrailing) {
-            Text("需要 Xcode \(Probes.minXcodeMajor)+；不需要 Steam 或 HL2")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .offset(y: 22)
-        }
-        .padding(.bottom, 14)
     }
 }
 
@@ -213,7 +194,7 @@ struct AccountRow: View {
                         .frame(maxWidth: 380)
                     }
                     if let t = model.selectedTeam, t.isFree {
-                        Text("免费个人团队：签名 7 天后过期，到期后再打开本安装器点一次安装即可续签。")
+                        Text("免费签名有效期为 7 天，到期后重新安装即可续签。")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -242,6 +223,13 @@ struct HeadsetRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
+            if model.headsets.count > 1 {
+                Picker("选择头显", selection: $model.selectedHeadsetUDID) {
+                    ForEach(model.headsets) { headset in
+                        Text(headset.name).tag(Optional(headset.udid))
+                    }
+                }.labelsHidden().frame(maxWidth: 175)
+            }
             if let title = model.headsetActionTitle {
                 Button(title) { model.performHeadsetAction() }
             }
@@ -289,18 +277,41 @@ struct InstallView: View {
         VStack(alignment: .leading, spacing: 14) {
             HeaderView()
 
-            VStack(alignment: .leading, spacing: 7) {
-                SummaryRow(label: "签名团队", value: teamText)
-                SummaryRow(label: "应用标识", value: model.bundleID ?? "—")
-                SummaryRow(label: "Vision Pro", value: deviceText)
-                SummaryRow(label: "应用", value: "Half Life 2（visionOS）")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        SummaryRow(label: "签名团队", value: teamText)
+                        SummaryRow(label: "应用标识", value: model.bundleID ?? "—")
+                        Divider()
+                        SummaryRow(label: "安装设备", value: deviceText)
+                        SummaryRow(label: "应用名称", value: "Half Life 2（visionOS）")
+                    }
+                    .card()
+
+                    if model.isInstalling {
+                        progressCard
+                    } else if let err = model.installError {
+                        errorCard(err)
+                    } else {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("安装后，在头显中选择游戏").font(.headline)
+                            HStack(spacing: 14) {
+                                ForEach(VisionStyle.covers.indices, id: \.self) { i in
+                                    ZStack(alignment: .bottomLeading) {
+                                        Image(nsImage: VisionStyle.covers[i])
+                                            .resizable().scaledToFill().frame(width: 174, height: 110).clipped()
+                                        LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom)
+                                        Text(["Half-Life 2", "Episode One", "Episode Two"][i])
+                                            .font(.headline).padding(10)
+                                    }.frame(width: 174, height: 110).clipShape(RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                            Text("安装器不含游戏本体。请在头显中登录 Steam 下载已拥有的游戏，或使用已有文件。")
+                                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }.padding(14)
+                    }
+                }
             }
-            .card()
-
-            if model.isInstalling { progressCard }
-            if let err = model.installError { errorCard(err) }
-
-            Spacer(minLength: 0)
 
             HStack {
                 Button("返回检查") { model.screen = .setup }
@@ -308,13 +319,12 @@ struct InstallView: View {
                 Spacer()
                 if !model.isInstalling {
                     Button(model.installError == nil ? "开始构建并安装" : "重试") { model.startInstall() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
+                        .buttonStyle(InstallAction())
                         .keyboardShortcut(.defaultAction)
                 }
             }
 
-            Text("首次构建需要几分钟，全部在本机完成。第一次打开 app 时它会自己下载游戏资源（约 760 MB）。")
+            Text("首次构建可能需要几分钟。请保持头显解锁，并与 Mac 连接同一网络。")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
         }
@@ -376,7 +386,7 @@ struct InstallView: View {
 
     private func errorCard(_ err: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("没有成功", systemImage: "xmark.octagon.fill")
+            Label("安装未完成", systemImage: "xmark.octagon.fill")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(.red)
             Text(err)
@@ -403,8 +413,8 @@ struct DoneView: View {
             Spacer()
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 54))
-                .foregroundStyle(.green)
-            Text("装好了").font(.system(size: 28, weight: .bold))
+                .foregroundStyle(Color(red: 0.42, green: 0.84, blue: 0.63))
+            Text("安装完成").font(.system(size: 28, weight: .bold))
             if let r = model.result {
                 Text("\(model.selectedHeadset?.name ?? "Vision Pro") · \(r.bundleID)")
                     .font(.system(size: 12))
@@ -414,9 +424,11 @@ struct DoneView: View {
 
             VStack(alignment: .leading, spacing: 9) {
                 DoneBullet(text: "戴上 Vision Pro，在主屏幕打开 “Half Life 2”。")
-                DoneBullet(text: "第一次打开会在 app 内下载游戏资源（约 760 MB），按屏幕提示等它完成。")
-                DoneBullet(text: "不需要 Steam 或 HL2：这个版本直接使用 HL2Quest 的公开资源。")
-                DoneBullet(text: "免费 Apple 账号的签名 7 天后过期：到期后再打开这个安装器，点“再装一次”即可续签，游戏数据会保留。")
+                DoneBullet(text: "在启动器中下载 HL2Quest VR 资源（约 761 MB），也可以导入对应的 APK。")
+                DoneBullet(text: "登录 Steam 下载已拥有的游戏，或选择已有的游戏文件夹。")
+                if model.selectedTeam?.isFree == true {
+                    DoneBullet(text: "免费签名 7 天后到期。使用同一签名团队重新安装即可续签。")
+                }
             }
             .card()
             .frame(maxWidth: 600)
@@ -426,8 +438,7 @@ struct DoneView: View {
                 Button("退出") { NSApplication.shared.terminate(nil) }
                     .controlSize(.large)
                 Button("再装一次（续签）") { model.startInstall() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .buttonStyle(InstallAction())
                     .keyboardShortcut(.defaultAction)
             }
         }
@@ -439,9 +450,9 @@ struct DoneBullet: View {
     let text: String
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "checkmark")
+            Image(systemName: "chevron.right")
                 .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.green)
+                .foregroundStyle(VisionStyle.orange)
                 .padding(.top, 2)
             Text(text)
                 .font(.system(size: 12))
