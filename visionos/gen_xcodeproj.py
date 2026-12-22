@@ -100,8 +100,14 @@ ENTITLEMENTS = os.environ.get("KLEPTON_ENTITLEMENTS", "1") != "0"
 #       survive. Do not diagnose a stream problem from its presence alone —
 #       runtime/xr/kl_openxr.c's KL_XR_PROFILE is the A/B for the change that
 #       actually altered what the client publishes.
+# `com.apple.developer.kernel.extended-virtual-addressing` is paid-team only
+# (a free Personal Team can have increased-memory-limit but not this one), so
+# an installer that lets free accounts build turns it off with KLEPTON_EVA=0.
+# A free build keeps the memory limit, which is the one that stops the
+# loading-transition kills.
 OPTIONAL_ENTITLEMENTS = {
     "com.apple.developer.low-latency-streaming": "KLEPTON_LOW_LATENCY",
+    "com.apple.developer.kernel.extended-virtual-addressing": "KLEPTON_EVA",
 }
 ENTITLEMENTS_FILE = "Klepton.entitlements"
 _dropped = [k for k, env in OPTIONAL_ENTITLEMENTS.items()

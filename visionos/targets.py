@@ -685,6 +685,12 @@ DEFAULT = "beatsaber"
 # reason: a quietly incomplete bundle is worse than a build that stops.
 def libs_for(srcdir):
     import subprocess, os
+    # A packaged installer has no guest .so tree to ask make about: the list is
+    # baked at packaging time and handed in as KLEPTON_LIBS. The .so files are
+    # only needed to translate the guest; the translated xcframeworks are what
+    # a build embeds.
+    if os.environ.get("KLEPTON_LIBS"):
+        return os.environ["KLEPTON_LIBS"]
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     out = subprocess.run(["make", "-s", "guestlibs-list", f"LIBS={srcdir}"],
                          cwd=root, capture_output=True, text=True)
