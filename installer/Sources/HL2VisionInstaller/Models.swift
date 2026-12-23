@@ -5,7 +5,7 @@ struct Team: Identifiable, Hashable, Sendable {
     let name: String
     let isFree: Bool     // free provisioning team (personal team)
 
-    var label: String { "\(name) (\(id))" + (isFree ? " · 免费个人团队" : " · 付费团队") }
+    var label: String { "\(name) (\(id))" + (isFree ? " · Personal Team" : " · Paid team") }
 }
 
 struct XcodeInfo: Sendable, Equatable {
@@ -38,12 +38,12 @@ enum XcodeAction: Equatable {
 }
 
 enum InstallPhase: String, Sendable {
-    case prepare = "准备安装文件"
-    case generate = "生成 Xcode 工程"
-    case build = "构建 visionOS App"
-    case install = "安装到 Vision Pro"
-    case launch = "启动 App"
-    case done = "完成"
+    case prepare = "Preparing files"
+    case generate = "Generating Xcode project"
+    case build = "Building the visionOS app"
+    case install = "Installing on Vision Pro"
+    case launch = "Launching the app"
+    case done = "Done"
 }
 
 struct InstallResult: Sendable {

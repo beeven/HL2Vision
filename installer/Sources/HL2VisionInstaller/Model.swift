@@ -92,19 +92,19 @@ final class InstallerModel: ObservableObject {
 
         if let x = discovered.chosen {
             if x.major < Probes.minXcodeMajor {
-                xcodeProblem = "Xcode \(x.version) 太旧，需要 Xcode \(Probes.minXcodeMajor) 或更新版本。"
+                xcodeProblem = "Update Xcode \(x.version) to version \(Probes.minXcodeMajor) or later."
                 xcodeAction = .getXcode
             } else {
                 let (licensed, firstLaunch) = await Probes.xcodeReadiness(x)
                 if !licensed || !firstLaunch {
-                    xcodeProblem = "打开 Xcode 一次，同意许可并完成首次启动设置。"
+                    xcodeProblem = "Open Xcode, accept the license and complete setup."
                     xcodeAction = .openXcode
                 } else {
                     sdkVersion = await Probes.visionOSSDK(x)
                 }
             }
         } else {
-            xcodeProblem = "没有找到 Xcode。先从 App Store 安装 Xcode \(Probes.minXcodeMajor) 或更新版本。"
+            xcodeProblem = "Install Xcode \(Probes.minXcodeMajor) or later from the App Store."
             xcodeAction = .getXcode
         }
 
@@ -121,7 +121,7 @@ final class InstallerModel: ObservableObject {
 
     /// The frequent (4 s) poll while the setup screen is up: account and
     /// headset state can change while the user is over in Xcode or on the
-    /// headset. Xcode's install state changes rarely; "重新检查" re-reads it.
+    /// headset. Xcode's install state changes rarely; "Check again" re-reads it.
     private func refreshLight() async {
         guard screen == .setup, !isRefreshing, !isDownloadingPlatform else { return }
         isRefreshing = true
@@ -189,34 +189,34 @@ final class InstallerModel: ObservableObject {
 
     var xcodeDetail: String {
         if let x = xcode {
-            if let problem = xcodeProblem { return "Xcode \(x.version)：\(problem)" }
-            return "Xcode \(x.version) 已就绪"
+            if let problem = xcodeProblem { return "Xcode \(x.version): \(problem)" }
+            return "Xcode \(x.version) is ready"
         }
-        return xcodeProblem ?? "没有找到 Xcode"
+        return xcodeProblem ?? "Xcode not found"
     }
 
     var xcodeActionTitle: String? {
         switch xcodeAction {
-        case .getXcode: return "获取 Xcode"
-        case .openXcode: return "打开 Xcode"
+        case .getXcode: return "Get Xcode"
+        case .openXcode: return "Open Xcode"
         case .none: return nil
         }
     }
 
     var sdkDetail: String {
-        if let v = sdkVersion { return "visionOS SDK \(v) 已安装" }
-        if isDownloadingPlatform { return "正在下载并安装 visionOS 支持…" }
-        return "还没安装 visionOS 支持（Xcode 组件）"
+        if let v = sdkVersion { return "visionOS SDK \(v) installed" }
+        if isDownloadingPlatform { return "Installing visionOS support…" }
+        return "Install the visionOS SDK in Xcode."
     }
 
     var accountState: CheckState { teams.isEmpty ? .missing : .ok }
 
     var accountDetail: String {
-        if !teams.isEmpty { return "已找到 \(teams.count) 个签名团队" }
+        if !teams.isEmpty { return "Available signing teams: \(teams.count)" }
         if hasAccount {
-            return "Xcode 已登录，但还没载入团队。打开 Xcode › Settings › Accounts，选中你的 Apple ID 并下载手动描述文件。"
+            return "No teams found. In Xcode › Settings › Accounts, select your Apple Account and download manual profiles."
         }
-        return "还没在 Xcode 登录 Apple ID。打开 Xcode › Settings › Accounts 添加你的 Apple ID（免费账号即可）。"
+        return "Sign in under Xcode › Settings › Accounts. A free Apple Account works."
     }
 
     var headsetState: CheckState {
@@ -227,19 +227,19 @@ final class InstallerModel: ObservableObject {
 
     var headsetDetail: String {
         guard let h = selectedHeadset else {
-            return "还没有发现配对的 Vision Pro。需要先在 Xcode 里把 Vision Pro 连到这个 Mac（同一个 Wi‑Fi）。"
+            return "No paired headset found. Connect both devices to the same Wi-Fi and pair them in Xcode."
         }
-        if !h.paired { return "\(h.name)：还没有和这台 Mac 配对" }
-        if !h.developerMode { return "\(h.name)：需要在 Vision Pro 上打开开发者模式" }
-        if !h.reachable { return "\(h.name)：戴上 Vision Pro 并解锁（和这台 Mac 连同一个 Wi‑Fi）" }
-        if !h.ddiAvailable { return "\(h.name)：正在连接 visionOS 调试服务…" }
+        if !h.paired { return "\(h.name) is not paired with this Mac." }
+        if !h.developerMode { return "Enable Developer Mode on \(h.name)." }
+        if !h.reachable { return "Put on and unlock \(h.name). Use the same Wi-Fi as this Mac." }
+        if !h.ddiAvailable { return "Connecting to debugging services on \(h.name)…" }
         return "\(h.name) · visionOS \(h.osVersion)"
     }
 
     var headsetActionTitle: String? {
-        guard let h = selectedHeadset else { return "配对方法" }
-        if !h.paired { return "配对方法" }
-        if !h.developerMode { return "开启方法" }
+        guard let h = selectedHeadset else { return "How to pair" }
+        if !h.paired { return "How to pair" }
+        if !h.developerMode { return "Enable Developer Mode" }
         return nil
     }
 
@@ -298,7 +298,7 @@ final class InstallerModel: ObservableObject {
                 self?.isDownloadingPlatform = false
                 if r.status != 0 {
                     let tail = r.tailLines.suffix(4).joined(separator: "\n")
-                    self?.platformError = "安装 visionOS 支持没有成功。可以在终端运行：xcodebuild -downloadPlatform visionOS\n\(tail)"
+                    self?.platformError = "Could not install visionOS support. Try this command in Terminal:\nxcodebuild -downloadPlatform visionOS\n\(tail)"
                 }
             }
             await self?.refreshAll()

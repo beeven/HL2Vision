@@ -22,7 +22,7 @@ enum VisionStyle {
 struct ChapterRail: View {
     let screen: Screen
     private var index: Int { screen == .setup ? 0 : screen == .install ? 1 : 2 }
-    private let titles = ["环境检查", "构建与安装", "安装完成"]
+    private let titles = ["System check", "Build & install", "Finish"]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -111,15 +111,15 @@ struct HeaderView: View {
                      model.selectedTeam != nil, model.headsetState == .ok].filter { $0 }.count
         HStack {
             VStack(alignment: .leading, spacing: 7) {
-                Text(setup ? "检查安装环境" : model.isInstalling ? "正在安装" : "确认安装")
+                Text(setup ? "System check" : model.isInstalling ? "Installing" : "Confirm installation")
                     .font(.system(size: 25, weight: .bold))
-                Text(setup ? "在这台 Mac 上构建应用，安装到 Apple Vision Pro。" : "Half-Life 2 Vision  ·  visionOS")
+                Text(setup ? "Build on this Mac and install on Apple Vision Pro." : "Half-Life 2 Vision  ·  visionOS")
                     .font(.system(size: 13)).foregroundStyle(.secondary)
             }
             Spacer()
             if setup {
                 VStack(alignment: .trailing, spacing: 7) {
-                    Text("\(count) / 5 已就绪").monospacedDigit().font(.callout)
+                    Text("\(count) of 5 ready").monospacedDigit().font(.callout)
                     HStack(spacing: 4) {
                         ForEach(0..<5) { n in
                             Capsule().fill(n < count ? VisionStyle.orange : .white.opacity(0.13))

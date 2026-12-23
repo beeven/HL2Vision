@@ -1,6 +1,6 @@
 # Half-Life 2 Vision Installer
 
-[Download the Mac installer](https://github.com/beeven/Klepton/releases) · [中文安装说明](../README.md)
+[Download the Mac installer](https://github.com/beeven/Klepton/releases) · [Chinese guide](../README-zh.md)
 
 Built on Klepton and HL2Quest, this installer builds and signs a visionOS app
 on your Mac for Half-Life 2, Episode One and Episode Two. On the headset,
@@ -25,7 +25,7 @@ and on first run copies them to `~/Library/Application Support/HL2VisionInstalle
    team, and a paired Vision Pro with Developer Mode on and a reachable DDI.
    Anything missing gets a one-click fix (open Xcode, download the visionOS
    platform, pair the headset, …).
-3. Choose the signing team and the headset, then **下一步**, then **开始构建并安装**.
+3. Choose the signing team and the headset, then **Continue**, then **Build & Install**.
 4. The installer generates the Xcode project (`gen_xcodeproj.py`), runs
    `xcodebuild` for the headset, installs the app with `devicectl`, and tries to
    launch it (a 25 s timeout; if the headset is not being worn, the app is

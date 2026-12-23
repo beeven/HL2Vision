@@ -43,7 +43,7 @@ enum Shell {
                 do {
                     try p.run()
                 } catch {
-                    cont.resume(returning: ShellResult(status: -1, output: "无法运行 \(exe)：\(error.localizedDescription)"))
+                    cont.resume(returning: ShellResult(status: -1, output: "Could not run \(exe): \(error.localizedDescription)"))
                     return
                 }
                 if timeout > 0 {
@@ -75,7 +75,7 @@ enum Shell {
                 do {
                     try p.run()
                 } catch {
-                    cont.resume(returning: ShellResult(status: -1, output: "无法运行 \(exe)：\(error.localizedDescription)"))
+                    cont.resume(returning: ShellResult(status: -1, output: "Could not run \(exe): \(error.localizedDescription)"))
                     return
                 }
                 if timeout > 0 {

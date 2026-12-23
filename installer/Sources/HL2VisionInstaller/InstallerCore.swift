@@ -54,25 +54,25 @@ enum InstallerCore {
                                onLine: @escaping @Sendable (String) -> Void) async throws {
         guard let payload = payloadURL(),
               FileManager.default.fileExists(atPath: payload.path) else {
-            throw InstallerError("安装器缺少 payload（打包时没带源码与运行库）。")
+            throw InstallerError("The installer is missing its source and runtime files. Download a fresh copy.")
         }
         if payloadInstalled() { return }
 
         onPhase(.prepare)
-        onLine("复制安装文件到 \(sourceRoot.path)（首次约 250 MB）…")
+        onLine("Copying files to \(sourceRoot.path) (about 250 MB on first use)…")
         try FileManager.default.createDirectory(at: appSupportDir, withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: sourceRoot.path) {
             try? FileManager.default.removeItem(at: sourceRoot)
         }
         let r = await Shell.stream("/usr/bin/ditto", [payload.path, sourceRoot.path], onLine: onLine)
         guard r.status == 0 else {
-            throw InstallerError("复制安装文件失败：\n" + r.tailLines.joined(separator: "\n"))
+            throw InstallerError("Could not copy installation files.\n" + r.tailLines.joined(separator: "\n"))
         }
         if let v = payloadVersion() {
             try? v.write(to: sourceRoot.appendingPathComponent(".payload-version"),
                          atomically: true, encoding: .utf8)
         }
-        onLine("安装文件已就绪。")
+        onLine("Installation files are ready.")
     }
 
     // MARK: - Install
@@ -94,7 +94,7 @@ enum InstallerCore {
         let visionos = sourceRoot.appendingPathComponent("visionos", isDirectory: true)
         guard FileManager.default.fileExists(
             atPath: visionos.appendingPathComponent("gen_xcodeproj.py").path) else {
-            throw InstallerError("安装文件不完整：缺少 visionos/gen_xcodeproj.py。")
+            throw InstallerError("Missing installation file: visionos/gen_xcodeproj.py")
         }
 
         // The environment gen_xcodeproj.py and xcodebuild share.
@@ -125,7 +125,7 @@ enum InstallerCore {
         let gen = await Shell.stream("/usr/bin/xcrun", ["python3", "gen_xcodeproj.py"],
                                      env: env, cwd: visionos, onLine: log)
         guard gen.status == 0 else {
-            throw InstallerError("生成 Xcode 工程失败：\n" + gen.tailLines.joined(separator: "\n"))
+            throw InstallerError("Could not generate the Xcode project.\n" + gen.tailLines.joined(separator: "\n"))
         }
 
         onPhase(.build)
@@ -162,7 +162,7 @@ enum InstallerCore {
                 || o.contains("Unable to find a device")
                 || o.contains("does not match")
             if destinationProblem {
-                log("Vision Pro 暂时不可达，改为通用 visionOS 构建（已注册过的设备仍可安装）…")
+                log("Vision Pro is unreachable. Trying a generic visionOS build for an already registered device…")
                 build = await Shell.stream("/usr/bin/xcodebuild",
                                            buildArgs(destination: "generic/platform=visionOS",
                                                      registerDevice: false),
@@ -170,14 +170,14 @@ enum InstallerCore {
             }
         }
         guard build.status == 0 else {
-            throw InstallerError("xcodebuild 失败：\n" + usefulErrors(build.output))
+            throw InstallerError("The Xcode build failed.\n" + usefulErrors(build.output))
         }
 
         let app = locateBuiltApp(derived: derived)
         guard let app else {
-            throw InstallerError("xcodebuild 成功了，但没找到 \(productName).app（在 \(derived.path) 下）。")
+            throw InstallerError("The build succeeded, but \(productName).app was not found in \(derived.path).")
         }
-        log("已生成：\(app.path)")
+        log("Built \(app.path)")
 
         onPhase(.install)
         log("$ xcrun devicectl device install app --device \(headset.id) …")
@@ -186,7 +186,7 @@ enum InstallerCore {
                                           "--device", headset.id, app.path],
                                          env: ["DEVELOPER_DIR": xcode.developerDir], onLine: log)
         guard install.status == 0 else {
-            throw InstallerError("安装到 Vision Pro 失败：\n" + usefulErrors(install.output))
+            throw InstallerError("Could not install on Vision Pro.\n" + usefulErrors(install.output))
         }
 
         onPhase(.launch)
@@ -197,11 +197,11 @@ enum InstallerCore {
                                         env: ["DEVELOPER_DIR": xcode.developerDir],
                                         timeout: 25, onLine: log)
         if launch.status != 0 {
-            log("提示：App 已经装好，但没有自动打开。请戴上 Vision Pro，在主屏幕打开 “\(displayAppName)”。")
+            log("The app is installed. Open “\(displayAppName)” from Home View on Vision Pro.")
         }
 
         onPhase(.done)
-        log("完成。")
+        log("Done.")
         return InstallResult(appPath: app.path, bundleID: bundleID, launched: launch.status == 0)
     }
 

@@ -35,15 +35,15 @@ if [[ -n "${HL2_NOTARY_PROFILE:-}" ]]; then
   notes="Developer ID signed. The installer app is notarized by Apple."
 fi
 cat > release-notes.md <<EOF
-在 Apple Vision Pro 上玩 Half-Life 2、Episode One 和 Episode Two。基于 Klepton 和 HL2Quest。
+Play Half-Life 2, Episode One and Episode Two on Apple Vision Pro with Klepton and HL2Quest.
 
-下载 **HL2VisionInstaller.dmg**，把安装器拖入「应用程序」。安装器会检查环境并在本机构建、签名和安装 visionOS 应用。游戏数据需另行准备。
+Download **HL2VisionInstaller.dmg** and drag the installer to Applications. It checks your Mac, builds and signs the visionOS app locally, then installs it on your headset. Game files are not included.
 
 **Apple silicon Mac · Xcode 26+ · visionOS SDK · Apple Vision Pro**
 
 $notes
 
-[安装说明与截图 / Setup guide and screenshots](https://github.com/$repo/blob/$tag/README.md)
+[Setup guide and screenshots](https://github.com/$repo/blob/$tag/README.md)
 
 SHA-256 · $(cut -d ' ' -f 1 HL2VisionInstaller.dmg.sha256)
 EOF
