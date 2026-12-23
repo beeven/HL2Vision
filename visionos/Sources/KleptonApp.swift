@@ -997,12 +997,38 @@ struct BootView: View {
         guard !bootState.running, !bootState.finished else { return }
         bootState.running = true; bootState.log = ""
         let chosenGame = hl2Game
+        #if canImport(SteamLauncherKit)
+        // A launch must never depend on an earlier scan having completed or
+        // survived a later Steam repair: re-verify the overlay here, on the
+        // same background thread that is about to configure the guest.
+        let hl2Provision = isHL2 && files.overrideRoot == nil && QuestResources.ready()
+        #endif
 
         // Off the main thread: the guest blocks — Unity's Baselib waits on
         // futexes, IL2CPP's GC suspends the world — and a blocked main thread
         // is a watchdog kill on this platform, which would present as a crash
         // with no report rather than as the hang it is.
         Thread.detachNewThread {
+            #if canImport(SteamLauncherKit)
+            if hl2Provision {
+                do {
+                    let resources = QuestResources.resources
+                    try HL2Content.provisionAll(
+                        root: HL2Content.root,
+                        campaigns: resources.appendingPathComponent("HL2Campaigns"),
+                        extras: resources.appendingPathComponent("HL2Extras"))
+                } catch {
+                    let message = (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+                    NSLog("[app] HL2Quest setup failed: %@", message)
+                    DispatchQueue.main.async {
+                        bootState.status = "HL2Quest setup failed"
+                        bootState.log = "HL2Quest setup failed: \(message)\n"
+                        bootState.running = false; bootState.finished = false; bootState.succeeded = false
+                    }
+                    return
+                }
+            }
+            #endif
             let rc = kl_app_configure(Paths.resources, Paths.container)
             if rc != 0 {
                 // To the SYSTEM log as well as the window, because this is the

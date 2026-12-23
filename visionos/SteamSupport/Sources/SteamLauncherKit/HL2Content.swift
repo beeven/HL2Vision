@@ -158,11 +158,19 @@ public enum HL2Content {
         guard let version = try? String(contentsOf: extras.appendingPathComponent("version"), encoding: .utf8),
               !version.isEmpty else { return }
         let marker = root.appendingPathComponent(".klepton-extras")
-        let upToDate = ((try? String(contentsOf: marker, encoding: .utf8)) ?? "") == version
+        let recorded = (try? String(contentsOf: marker, encoding: .utf8)) ?? ""
         let mounts = ((try? String(contentsOf: extras.appendingPathComponent("mounts.txt"), encoding: .utf8)) ?? "")
             .split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
+        // The marker only says which extras were merged once. A Steam repair
+        // can overwrite an overlay file without touching the marker, and an
+        // interrupted copy can leave a short file behind, so verify the whole
+        // tree before trusting it; any mismatch merges the extras again.
+        let upToDate = recorded == version && extrasInstalled(root: root, extras: extras)
         if !upToDate {
             try copyExtrasTree(root: root, extras: extras)
+            guard extrasInstalled(root: root, extras: extras) else {
+                throw Failure("HL2Quest resources are incomplete after copying. Check free space.")
+            }
         }
         // Run on every scan: the episodes are downloaded later and must get
         // the same mounts once their gameinfo exists.
@@ -170,8 +178,42 @@ public enum HL2Content {
             let info = root.appendingPathComponent(part.folder + "/gameinfo.txt")
             if fm.fileExists(atPath: info.path) { try ensureMounts(gameinfo: info, mounts: mounts) }
         }
-        ensureAnniversaryArgs(root: root)
-        if !upToDate { try Data(version.utf8).write(to: marker, options: .atomic) }
+        try ensureAnniversaryArgs(root: root)
+        if recorded != version { try Data(version.utf8).write(to: marker, options: .atomic) }
+        writeProvisionState(root: root, version: version, mounts: mounts)
+    }
+
+    // The marker records which extras were merged, not whether they survived a
+    // later repair. Compare every staged file with its destination; a missing
+    // or truncated file forces the merge again. Files under cfg/ are exempt
+    // once present because the player's edits win.
+    static func extrasInstalled(root: URL, extras: URL) -> Bool {
+        let fm = FileManager.default
+        let tree = extras.appendingPathComponent("tree")
+        guard let walker = fm.enumerator(at: tree, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else {
+            return false
+        }
+        // Enumerators return /private/var/... even when the base URL is
+        // /var/..., so compare canonical paths on both sides.
+        let resolvedTree = tree.resolvingSymlinksInPath().path
+        let prefix = resolvedTree.hasSuffix("/") ? resolvedTree : resolvedTree + "/"
+        var count = 0
+        for case let source as URL in walker {
+            guard (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+                  source.resolvingSymlinksInPath().path.hasPrefix(prefix) else { continue }
+            let relative = String(source.resolvingSymlinksInPath().path.dropFirst(prefix.count))
+            guard !relative.isEmpty, !relative.contains("\\"), !relative.contains("\0"),
+                  !relative.split(separator: "/").contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
+                return false
+            }
+            let destination = root.appendingPathComponent(relative)
+            if relative.contains("/cfg/"), fm.fileExists(atPath: destination.path) { count += 1; continue }
+            let wanted = UInt64((try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            let current = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.uint64Value
+            guard current == wanted else { return false }
+            count += 1
+        }
+        return count > 0
     }
 
     static func copyExtrasTree(root: URL, extras: URL) throws {
@@ -180,12 +222,16 @@ public enum HL2Content {
         guard let walker = fm.enumerator(at: tree, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey]) else {
             throw Failure("Missing HL2Quest resources.")
         }
-        let prefix = tree.path.hasSuffix("/") ? tree.path : tree.path + "/"
+        // Enumerators return /private/var/... even when the base URL is
+        // /var/... (Application Support), so a raw prefix test silently
+        // skipped every file. Compare canonical paths instead.
+        let resolvedTree = tree.resolvingSymlinksInPath().path
+        let prefix = resolvedTree.hasSuffix("/") ? resolvedTree : resolvedTree + "/"
         let base = root.resolvingSymlinksInPath().path
         for case let source as URL in walker {
             guard (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                  source.path.hasPrefix(prefix) else { continue }
-            let relative = String(source.path.dropFirst(prefix.count))
+                  source.resolvingSymlinksInPath().path.hasPrefix(prefix) else { continue }
+            let relative = String(source.resolvingSymlinksInPath().path.dropFirst(prefix.count))
             guard !relative.isEmpty, !relative.contains("\\"), !relative.contains("\0"),
                   !relative.split(separator: "/").contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else {
                 throw Failure("Invalid HL2Quest resource path.")
@@ -196,9 +242,6 @@ public enum HL2Content {
             }
             // Keep a config the player already edited once it exists.
             if relative.contains("/cfg/"), fm.fileExists(atPath: destination.path) { continue }
-            let wanted = UInt64((try? source.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            let current = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.uint64Value
-            guard current != wanted else { continue }
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             let temp = destination.deletingLastPathComponent().appendingPathComponent(".hl2quest-" + UUID().uuidString)
             try fm.copyItem(at: source, to: temp)
@@ -212,8 +255,13 @@ public enum HL2Content {
     // Same shape as Android's UserModGameInfo block: the compatibility bundle
     // and the versioned modern-weapons bundle are plain Game mounts.
     static func ensureMounts(gameinfo: URL, mounts: [String]) throws {
-        guard let data = try? Data(contentsOf: gameinfo),
-              let raw = String(data: data, encoding: .utf8), !mounts.isEmpty else { return }
+        guard !mounts.isEmpty else { return }
+        let data: Data
+        do { data = try Data(contentsOf: gameinfo) }
+        catch { throw Failure("Could not read \(gameinfo.lastPathComponent): \(error.localizedDescription)") }
+        guard let raw = String(data: data, encoding: .utf8) else {
+            throw Failure("\(gameinfo.lastPathComponent) is not valid UTF-8.")
+        }
         // Swift treats CRLF as one Character, so search and edit a LF copy,
         // then restore the file's original line ending.
         let crlf = raw.contains("\r\n")
@@ -228,7 +276,9 @@ public enum HL2Content {
         }
         guard let search = text.range(of: "SearchPaths"),
               let brace = text[search.upperBound...].firstIndex(of: "{"),
-              let nl = text[brace...].firstIndex(of: "\n") else { return }
+              let nl = text[brace...].firstIndex(of: "\n") else {
+            throw Failure("\(gameinfo.lastPathComponent) has no SearchPaths block.")
+        }
         let lines = [begin] + mounts.map { "\t\t\tGame\t\"\($0)\"" } + [end]
         text.insert(contentsOf: lines.joined(separator: "\n") + "\n", at: text.index(after: nl))
         let output = crlf ? text.replacingOccurrences(of: "\n", with: "\r\n") : text
@@ -237,16 +287,70 @@ public enum HL2Content {
     }
 
     // The Android launcher passes these for the stock campaigns; this port
-    // hands them to the engine through klepton-env.txt instead.
-    static func ensureAnniversaryArgs(root: URL) {
+    // hands them to the engine through klepton-env.txt instead. Merge into an
+    // existing KL_SDL2_ARGS line: a stale line without these flags must not
+    // stop the compatibility shaders from loading.
+    static let anniversaryFlags: [(flag: String, value: String)] = [
+        ("+hl2_anniversary_resources", "1"),
+        ("+mat_anniversary_visuals", "1"),
+        ("+mat_anniversary_bicubic", "1"),
+    ]
+
+    static func ensureAnniversaryArgs(root: URL) throws {
         let env = root.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("klepton-env.txt")
-        let line = "KL_SDL2_ARGS=+hl2_anniversary_resources 1 +mat_anniversary_visuals 1 +mat_anniversary_bicubic 1"
-        var text = (try? String(contentsOf: env, encoding: .utf8)) ?? ""
-        if text.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix("KL_SDL2_ARGS=") }) { return }
-        if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
-        text += line + "\n"
-        try? Data(text.utf8).write(to: env, options: .atomic)
+        let current = (try? String(contentsOf: env, encoding: .utf8)) ?? ""
+        let prefix = "KL_SDL2_ARGS="
+        var lines: [String] = current.isEmpty
+            ? [] : current.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if lines.last == "" { lines.removeLast() }
+        var value = ""
+        if let at = lines.firstIndex(where: { $0.hasPrefix(prefix) }) {
+            value = String(lines[at].dropFirst(prefix.count))
+        }
+        var tokens = value.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+        for item in anniversaryFlags {
+            while let at = tokens.firstIndex(of: item.flag) {
+                tokens.remove(at: at)
+                if at < tokens.count, tokens[at] == "0" || tokens[at] == "1" { tokens.remove(at: at) }
+            }
+        }
+        for item in anniversaryFlags { tokens.append(item.flag); tokens.append(item.value) }
+        let line = prefix + tokens.joined(separator: " ")
+        if let at = lines.firstIndex(where: { $0.hasPrefix(prefix) }) { lines[at] = line } else { lines.append(line) }
+        let output = lines.joined(separator: "\n") + "\n"
+        if output != current { try Data(output.utf8).write(to: env, options: .atomic) }
+    }
+
+    // A small breadcrumb beside the other receipts: if a launch ever comes up
+    // with the old missing-texture look, this says what provisioning last saw.
+    static func writeProvisionState(root: URL, version: String, mounts: [String]) {
+        let env = root.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("klepton-env.txt")
+        let envLine = ((try? String(contentsOf: env, encoding: .utf8)) ?? "")
+            .split(whereSeparator: \.isNewline)
+            .first { $0.hasPrefix("KL_SDL2_ARGS=") }.map(String.init) ?? ""
+        let infoText = (try? String(contentsOf: root.appendingPathComponent("hl2/gameinfo.txt"), encoding: .utf8)) ?? ""
+        let patched = infoText.contains("HL2Q3VR USER MODS BEGIN") &&
+            mounts.allSatisfy { infoText.contains("Game\t\"\($0)\"") }
+        let state = [
+            "version=\(version)",
+            "gameinfo=\(patched ? "mounted" : "not-mounted")",
+            "mounts=\(mounts.count)",
+            "anniversary=\(envLine.contains("+hl2_anniversary_resources 1") && envLine.contains("+mat_anniversary_visuals 1") && envLine.contains("+mat_anniversary_bicubic 1") ? "on" : "off")",
+            "env=\(envLine)",
+        ].joined(separator: "\n") + "\n"
+        try? Data(state.utf8).write(to: root.appendingPathComponent(".klepton-provision-state"), options: .atomic)
+    }
+
+    // One provisioning pass for callers that only have the root, notably the
+    // launch path: a launch must never run on a half-provisioned tree even if
+    // the last scan was superseded.
+    public static func provisionAll(root: URL, campaigns: URL, extras: URL) throws {
+        let found = scan(root)
+        guard !found.isEmpty else { return }
+        try provision(found, root: root, campaigns: campaigns)
+        if found.contains("hl2") { try provisionExtras(root: root, extras: extras) }
     }
 
     public static func required(_ game: String) -> [Part] {
