@@ -2,7 +2,7 @@
 # Run after committing the intended installer version on main.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-repo=beeven/Klepton
+repo=beeven/HL2Vision
 remote=fork
 version=$(plutil -extract CFBundleShortVersionString raw installer/App/Info.plist)
 tag="installer-v$version"

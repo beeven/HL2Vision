@@ -1,6 +1,6 @@
 # Half-Life 2 Vision
 
-[简体中文](README-zh.md) · [Download the Mac installer](https://github.com/beeven/Klepton/releases) · [Build instructions](installer/README.md)
+[简体中文](README-zh.md) · [Download the Mac installer](https://github.com/beeven/HL2Vision/releases) · [Build instructions](installer/README.md)
 
 Play **Half-Life 2**, **Episode One** and **Episode Two** directly on Apple Vision Pro. This unofficial port uses [Klepton](https://github.com/shinyquagsire23/Klepton) and [HL2Quest](https://github.com/alferiko/half-life-2-stanalone-quest-releases). Your Mac builds, signs and installs the visionOS app. Once installed, the game runs on the headset without a streaming PC.
 
@@ -15,7 +15,7 @@ Play **Half-Life 2**, **Episode One** and **Episode Two** directly on Apple Visi
 
 ## Install on Vision Pro
 
-1. Download **HL2VisionInstaller.dmg** from [Releases](https://github.com/beeven/Klepton/releases). Open it and drag **Half-Life 2 Vision Installer** to Applications. The first preview is Developer ID signed but has not been notarized by Apple. macOS may block it on first launch.
+1. Download **HL2VisionInstaller.dmg** from [Releases](https://github.com/beeven/HL2Vision/releases). Open it and drag **Half-Life 2 Vision Installer** to Applications. The first preview is Developer ID signed but has not been notarized by Apple. macOS may block it on first launch.
 2. Open the installer and follow the prompts to set up any missing components. Select your signing team and headset. When all five checks pass, click **Continue**.
 3. Confirm the device and bundle ID, then click **Build & Install**. Keep the headset unlocked. If the app does not launch automatically, open **Half Life 2** from Home View.
 

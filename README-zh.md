@@ -4,7 +4,7 @@
 
 这个非官方移植基于 [Klepton](https://github.com/shinyquagsire23/Klepton) 和 [HL2Quest](https://github.com/alferiko/half-life-2-stanalone-quest-releases)。Mac 安装器用你的 Apple 账号在本机构建并签名 visionOS 应用，然后将它安装到头显。游戏直接在 Vision Pro 上运行，游玩时无需连接 Mac 串流。
 
-**[下载 Mac 安装器 · GitHub Releases](https://github.com/beeven/Klepton/releases)**　·　[English](README.md)　·　[安装器构建说明](installer/README.md)
+**[下载 Mac 安装器 · GitHub Releases](https://github.com/beeven/HL2Vision/releases)**　·　[English](README.md)　·　[安装器构建说明](installer/README.md)
 
 ![Half-Life 2 Vision 安装确认页，展示三部游戏](docs/installer/install.png)
 
@@ -17,7 +17,7 @@
 
 ## 安装与游玩
 
-1. 在 [Releases](https://github.com/beeven/Klepton/releases) 下载 **HL2VisionInstaller.dmg**，打开磁盘映像，将 **Half-Life 2 Vision Installer** 拖到「应用程序」。首个预发布版已用 Developer ID 签名，尚未通过 Apple 公证，macOS 可能阻止首次打开。
+1. 在 [Releases](https://github.com/beeven/HL2Vision/releases) 下载 **HL2VisionInstaller.dmg**，打开磁盘映像，将 **Half-Life 2 Vision Installer** 拖到「应用程序」。首个预发布版已用 Developer ID 签名，尚未通过 Apple 公证，macOS 可能阻止首次打开。
 2. 打开安装器，按提示补齐缺少的组件、选择签名团队并配对头显。五项检查通过后，点「Continue」（下一步）。
 3. 核对设备和应用标识，点「Build & Install」（构建并安装）。保持头显解锁。若安装后没有自动启动，在头显主屏幕打开 **Half Life 2**。
 4. 在头显启动器中登录 Steam，选择已拥有的游戏进行下载，也可以选择已有的游戏目录。使用应用内下载时，启动器会同时获取三部游戏共用的 HL2Quest VR 资源。需要离线导入时，在 **Import APK** 选择 [HL2VR-Standalone-1.03.5.apk](https://github.com/alferiko/half-life-2-stanalone-quest-releases/releases/tag/1.03.5)。

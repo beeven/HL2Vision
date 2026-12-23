@@ -1,6 +1,6 @@
 # Half-Life 2 Vision Installer
 
-[Download the Mac installer](https://github.com/beeven/Klepton/releases) · [Chinese guide](../README-zh.md)
+[Download the Mac installer](https://github.com/beeven/HL2Vision/releases) · [Chinese guide](../README-zh.md)
 
 Built on Klepton and HL2Quest, this installer builds and signs a visionOS app
 on your Mac for Half-Life 2, Episode One and Episode Two. On the headset,
@@ -118,7 +118,7 @@ bash installer/scripts/release.sh
 The script signs the app and DMG, verifies them, rebuilds the visionOS project
 from a temporary copy of the bundled payload without a device or provisioning,
 and checks the SHA-256 file. It then pushes main to the `fork` remote
-(`beeven/Klepton`) and publishes a GitHub prerelease tagged
+(`beeven/HL2Vision`) and publishes a GitHub prerelease tagged
 `installer-v<version>` with the DMG and checksum. Set `HL2_NOTARY_PROFILE`
 to notarize the app before packaging. Otherwise the preview explicitly
 discloses that it is signed but not notarized.
